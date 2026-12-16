@@ -2934,7 +2934,8 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
         const g = gb(wm, cx, cz, true), A = [a[0], 0, a[1]], C = [c[0], 0, c[1]], at = (q, y) => [q[0], y, q[2]];
         const yb = shopH ? base + shopH : y0, vb = (top - yb) / (FH * NM); // 위층: 위 끝을 칸 경계에 맞춘다
         quad(g, at(C, yb), at(A, yb), at(A, top), at(C, top), [(u + L) / (FW * NM), vb], [u / (FW * NM), vb], [u / (FW * NM), 0], [(u + L) / (FW * NM), 0]);
-        if (shopH) { const gs = gb(M.shop[0], cx, cz, true), v1 = (base + shopH - y0) / shopH; quad(gs, at(C, y0), at(A, y0), at(A, base + shopH), at(C, base + shopH), [(u + L) / 6, v1], [u / 6, v1], [u / 6, 0], [(u + L) / 6, 0]); }
+        if (shopH) { const gs = gb(M.shop[0], cx, cz, true), sb = Math.max(y0, base - .3), v1 = (base + shopH - sb) / shopH; quad(gs, at(C, sb), at(A, sb), at(A, base + shopH), at(C, base + shopH), [(u + L) / 6, v1], [u / 6, v1], [u / 6, 0], [(u + L) / 6, 0]);
+          if (sb > y0 + .01) quad(gb(M.bridge, cx, cz, true), at(C, y0), at(A, y0), at(A, sb), at(C, sb), [u + L, sb - y0], [u, sb - y0], [u, 0], [u + L, 0]); }
         u += L; }
       // 지붕 (+ 낮은 난간 테두리)
       const tri = earcut(p), g = gb(pick(M.roof), cx, cz); const s = g.P.length / 3; for (const q of p) vtx(g, [q[0], top, q[1]], [0, 1, 0], [q[0], q[1]]); for (let k = 0; k < tri.length; k += 3) g.I.push(s + tri[k], s + tri[k + 2], s + tri[k + 1]);
