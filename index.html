@@ -2614,6 +2614,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   #poi.on{display:block} #poi button{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;font:inherit;font-size:14px;color:#fff;background:none;border:0;border-bottom:1px solid rgba(255,255,255,.08);padding:10px 8px;cursor:pointer}
   #poi button span:last-child{color:#9fb0c6;white-space:nowrap} #poi i{font-style:normal;margin-right:6px}
   #here{position:fixed;left:50%;top:max(12px,env(safe-area-inset-top));transform:translateX(-50%);display:none;z-index:4;font:inherit;font-size:15px;font-weight:700;color:#1a1208;background:#ffa45c;border:0;border-radius:20px;padding:10px 16px;box-shadow:0 3px 10px rgba(0,0,0,.4);cursor:pointer}
+  #pad{position:fixed;right:12px;display:grid;grid-template-columns:repeat(3,46px);grid-template-rows:repeat(2,46px);gap:5px;z-index:2;touch-action:none;user-select:none} #pad button{font-size:18px;color:#fff;background:rgba(10,18,30,.66);border:1px solid rgba(255,255,255,.22);border-radius:12px;cursor:pointer;touch-action:none} #pad button.on{background:#ffa45c;color:#1a1208}
   #cats{position:fixed;left:50%;transform:translateX(-50%);display:flex;gap:6px;overflow-x:auto;max-width:calc(100vw - 16px);padding:4px;z-index:2;scrollbar-width:none} #cats::-webkit-scrollbar{display:none}
   #cats button{flex:none;font:inherit;font-size:13px;color:#fff;background:rgba(10,18,30,.72);border:1px solid rgba(255,255,255,.2);border-radius:16px;padding:6px 10px;cursor:pointer;white-space:nowrap} #cats button.on{background:#ffa45c;color:#1a1208;border-color:#ffa45c;font-weight:700}
   #credit{position:fixed;right:8px;bottom:2px;font-size:10px;color:rgba(255,255,255,.55);pointer-events:none;z-index:2}
@@ -2627,7 +2628,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     <div class="row"><input id="ll" placeholder="위도, 경도 (예: 37.5665, 126.9780)" inputmode="decimal"><button id="llgo">열기</button></div>
     <div id="err"></div>
     <small>위치는 이 화면 안에서만 쓰고 저장하지 않습니다. 지도 자료를 받으려고 약 100m 단위로 뭉갠 좌표만 지도 서버(오픈스트리트맵 Overpass·지형 타일)에 보냅니다.</small>
-  </div></div><div id="poi"></div><div id="wx"></div><div id="lbl"></div><div id="cats"></div><button id="here">📍 여기로 새로 만들기</button><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles · 국내 건물 브이월드(국토교통부) · 날씨 Open-Meteo</div>`);
+  </div></div><div id="poi"></div><div id="wx"></div><div id="lbl"></div><div id="cats"></div><div id="pad"><button data-d="u" style="grid-area:1/2">▲</button><button data-d="l" style="grid-area:2/1">◀</button><button data-d="d" style="grid-area:2/2">▼</button><button data-d="r" style="grid-area:2/3">▶</button></div><button id="here">📍 여기로 새로 만들기</button><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles · 국내 건물 브이월드(국토교통부) · 날씨 Open-Meteo</div>`);
   const err = t => { $('err').textContent = t; };
 
   // ---------- 엔진 ----------
@@ -3145,14 +3146,14 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     box.querySelectorAll('button').forEach(b => { const p = place.list[+b.dataset.i]; b.querySelector('i').textContent = p.cat[1]; b.firstChild.append(`${p.t.name} · ${p.cat[0]}`); b.onclick = () => goTo(p); });
     // 업종 버튼: 있는 업종만, 많은 순
     const cnt = {}; for (const p of place.list) cnt[p.cat[2]] = (cnt[p.cat[2]] || 0) + 1; const cb = $('cats');
-    cb.innerHTML = `<button data-c="off" class="${catSel === 'off' ? 'on' : ''}">이름 끄기</button><button data-c="" class="${catSel ? '' : 'on'}">전체 ${place.list.length}</button>` + Object.values(CATS).filter(c => cnt[c[2]]).sort((a, b) => cnt[b[2]] - cnt[a[2]]).map(c => `<button data-c="${c[2]}" class="${catSel === c[2] ? 'on' : ''}">${c[1]} ${c[0]} ${cnt[c[2]]}</button>`).join('');
-    cb.querySelectorAll('button').forEach(b => b.onclick = () => { catSel = b.dataset.c || null; poiList(); }); }
+    cb.innerHTML = `<button data-c="" class="${catSel ? '' : 'on'}">전체 ${place.list.length}</button>` + Object.values(CATS).filter(c => cnt[c[2]]).sort((a, b) => cnt[b[2]] - cnt[a[2]]).map(c => `<button data-c="${c[2]}" class="${catSel === c[2] ? 'on' : ''}">${c[1]} ${c[0]} ${cnt[c[2]]}</button>`).join('');
+    cb.querySelectorAll('button').forEach(b => b.onclick = () => { const c = b.dataset.c || null; catSel = catSel === c ? 'off' : c; poiList(); }); } // 고른 버튼을 한 번 더 누르면 이름 끔
   function goTo(p) { // 가게 앞 길로 순간 이동해 가게를 바라본다
     let best = null, bd = 1e9; for (const r of place.roads) if (r.pts) for (const q of r.pts) { const d = Math.hypot(q[0] - p.x, q[1] - p.z); if (d < bd && d > 3 && !place.blocked(q[0], q[1])) { bd = d; best = q; } }
     const q = best || [p.x + 6, p.z]; startWalk(q, Math.atan2(-(p.x - q[0]), -(p.z - q[1]))); $('poi').classList.remove('on'); }
 
   // ---------- 걷기 ----------
-  function startWalk(pos, yaw) { const y = place.groundAt(pos[0], pos[1], 1e4); const w = eng.walk(true, { position: [pos[0], y, pos[1]], yaw: yaw ?? 0, speed: 1.6, run: 5 });
+  function startWalk(pos, yaw) { const y = place.groundAt(pos[0], pos[1], 1e4); const w = eng.walk(true, { position: [pos[0], y, pos[1]], yaw: yaw ?? 0, speed: 4, run: 10 }); w.speed = 4; w.run = 10;
     w.pos = [pos[0], y, pos[1]]; if (yaw != null) w.yaw = yaw; w.pitch = .05; w.filter = () => false; w.ground = (x, z, fromY) => place.blocked(x, z) ? null : place.groundAt(x, z, fromY);
     if (!PHONE && eng.backend === 'webgpu') S.gi = { intensity: 1, bounce: .8 }; $('walk').classList.add('on'); }
   function stopWalk() { S.gi = false; eng.walk(false); $('walk').classList.remove('on'); }
@@ -3164,7 +3165,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     const cand = place.list.map(p => ({ p, d: Math.hypot(p.x - tg[0], p.z - tg[2]), dc: Math.hypot(p.x - c.position[0], p.z - c.position[2]) })).sort((a, b) => a.d - b.d);
     if (!walk) { const T = eng.controls.target, r = Math.hypot(T[0], T[2]), lim = R2 * 1.6; if (r > lim) { T[0] *= lim / r; T[2] *= lim / r; }
       const gy = place.hAt(Math.max(-R2, Math.min(R2, T[0])), Math.max(-R2, Math.min(R2, T[2]))) + 2; T[1] += (gy - T[1]) * .15; $('here').style.display = r > R * .65 ? 'block' : 'none'; } else $('here').style.display = 'none';
-    const cb = $('cats'), bb = bar.offsetHeight + 24 + 'px'; if (cb.style.bottom !== bb) cb.style.bottom = bb; cb.style.display = bar.style.display;
+    const cb = $('cats'), bb = bar.offsetHeight + 24 + 'px'; const pb = bar.offsetHeight + cb.offsetHeight + 36 + 'px'; if ($('pad').style.bottom !== pb) $('pad').style.bottom = pb; $('pad').style.display = bar.style.display; if (cb.style.bottom !== bb) cb.style.bottom = bb; cb.style.display = bar.style.display;
     let n = 0; for (const { p, dc } of cand) { const el = p.el; if (!el) continue; let show = n < max && dc < far && (!catSel || p.cat[2] === catSel);
       if (show) { const y = p.node.position[1], v = [p.x, y, p.z], cw = vp[3] * v[0] + vp[7] * v[1] + vp[11] * v[2] + vp[15];
         if (cw < .5) show = false; else { const sx = (vp[0] * v[0] + vp[4] * v[1] + vp[8] * v[2] + vp[12]) / cw, sy = (vp[1] * v[0] + vp[5] * v[1] + vp[9] * v[2] + vp[13]) / cw, px = (sx * .5 + .5) * W, py = (.5 - sy * .5) * H;
@@ -3198,6 +3199,17 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   $('go').onclick = search; $('q').onkeydown = e => { if (e.key === 'Enter') search(); };
   $('llgo').onclick = () => { const m = $('ll').value.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/); if (!m) return err('예: 37.5665, 126.9780'); open(+m[1], +m[2]); };
   $('here').onclick = () => { if (!place) return; const T = eng.controls.target, kx = 111320 * Math.cos(place.lat * Math.PI / 180); $('here').style.display = 'none'; open(place.lat - T[2] / 110540, place.lon + T[0] / kx); };
+  // 방향키: 화면 버튼(누르고 있는 동안) + 키보드. 위에서 볼 때는 땅을 옮기고, 걸을 때는 ▲▼ 앞뒤 ◀▶ 돌기
+  const held = new Set(), kb = new Set(); let padStick = false;
+  $('pad').querySelectorAll('button').forEach(b => { const d = b.dataset.d, on = e => { e.preventDefault(); held.add(d); b.classList.add('on'); }, off = () => { held.delete(d); b.classList.remove('on'); };
+    b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); b.addEventListener('pointercancel', off); b.addEventListener('contextmenu', e => e.preventDefault()); });
+  const KD = { ArrowUp: 'u', KeyW: 'u', ArrowDown: 'd', KeyS: 'd', ArrowLeft: 'l', KeyA: 'l', ArrowRight: 'r', KeyD: 'r' };
+  addEventListener('keydown', e => { if (KD[e.code] && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { kb.add(KD[e.code]); if (eng.mode !== 'walk') e.preventDefault(); } }); addEventListener('keyup', e => kb.delete(KD[e.code])); addEventListener('blur', () => kb.clear());
+  eng.onUpdate(dt => { if (!place) return; const has = d => held.has(d), any = held.size || (eng.mode !== 'walk' && kb.size); if (!any) { if (padStick && eng.walker) { eng.walker.stick[1] = 0; padStick = false; } return; }
+    if (eng.mode === 'walk') { const w = eng.walker; if (!w) return; const f = (has('u') ? 1 : 0) - (has('d') ? 1 : 0), t = (has('l') ? 1 : 0) - (has('r') ? 1 : 0); w.yaw += t * 1.8 * dt;
+      w.stick[1] = -f; padStick = true; return; }
+    const C = eng.controls, k = (x => held.has(x) || kb.has(x)), v = Math.max(20, C.distance * .7) * dt, cy = Math.cos(C.yaw), sy = Math.sin(C.yaw), f = (k('u') ? 1 : 0) - (k('d') ? 1 : 0), r = (k('r') ? 1 : 0) - (k('l') ? 1 : 0);
+    C.target[0] += (-cy * f + sy * r) * v; C.target[2] += (-sy * f - cy * r) * v; });
   globalThis.DEMO = { eng, open, setTime, setWx, startWalk, get place() { return place; } };
   eng.start();
   const qs = new URLSearchParams(location.search);
