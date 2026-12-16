@@ -2632,7 +2632,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   // ---------- 재료 ----------
   const img = async (n, srgb = true) => new Texture(await createImageBitmap(new Blob([await fetchBytes(n)]), { colorSpaceConversion: 'none' }), { srgb });
   const [floorT, floorN, plasT, plasN] = await Promise.all([img('floor.jpg'), img('floor_n.jpg', false), img('plaster.jpg'), img('plaster_n.jpg', false)]);
-  const CATS = { food: ['식당', '🍜', 'food'], fast: ['패스트푸드', '🍔', 'fast'], cafe: ['카페', '☕', 'cafe'], bakery: ['빵집', '🥐', 'bakery'], bar: ['술집', '🍺', 'bar'], conv: ['편의점', '🏪', 'conv'], clothes: ['옷가게', '👕', 'clothes'], beauty: ['미용', '💇', 'beauty'], shop: ['가게', '🛍️', 'shop'] };
+  const CATS = { food: ['식당', '🍜', 'food'], fast: ['패스트푸드', '🍔', 'fast'], cafe: ['카페', '☕', 'cafe'], bakery: ['빵집', '🥐', 'bakery'], bar: ['술집', '🍺', 'bar'], conv: ['편의점', '🏪', 'conv'], clothes: ['옷가게', '👕', 'clothes'], beauty: ['미용', '💇', 'beauty'], shop: ['가게', '🛍️', 'shop'], lodging: ['숙박', '🏨', 'lodging'], apt: ['아파트', '🏢', 'apt'] };
   let catSel = null; // 고른 업종(없으면 전체)
   let seed = 11; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, pick = a => a[Math.floor(rnd() * a.length)];
   const cv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
@@ -2828,14 +2828,15 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       const LU = T.landuse; if (LU) for (const f of LU.feats) { if (f.type !== 3) continue; const c = f.t.class, tags = c === 'cemetery' ? { landuse: 'cemetery' } : c === 'pitch' || c === 'playground' ? { leisure: c } : c === 'school' ? { amenity: 'school' } : null; if (tags) poly(LU, X, Y, f, tags, R); }
       const PO = T.poi; if (PO) for (const f of PO.feats) { if (f.type !== 1) continue; const name = f.t['name:ko'] || f.t.name; if (!name) continue; const q = ll(X, Y, PO.ext, f.rings[0][0]); if (!near([q], R)) continue;
         const key = name + q.lat.toFixed(4) + q.lon.toFixed(4); if (seen.has(key)) continue; seen.add(key); const sc = f.t.subclass || f.t.class || '';
-        const tags = FOOD.test(sc) || FOOD.test(f.t.class) ? { amenity: /bar|beer|pub/.test(sc) ? 'bar' : /bakery/.test(sc) ? 'bakery' : /cafe|ice_cream/.test(sc) ? 'cafe' : /fast_food/.test(sc) ? 'fast_food' : 'restaurant', name } : f.t.class === 'shop' || /grocery|clothing_store|convenience|supermarket|shop/.test(f.t.class) ? { shop: sc || 'yes', name } : null;
+        let tags = FOOD.test(sc) || FOOD.test(f.t.class) ? { amenity: /bar|beer|pub/.test(sc) ? 'bar' : /bakery/.test(sc) ? 'bakery' : /cafe|ice_cream/.test(sc) ? 'cafe' : /fast_food/.test(sc) ? 'fast_food' : 'restaurant', name } : f.t.class === 'shop' || /grocery|clothing_store|convenience|supermarket|shop/.test(f.t.class) ? { shop: sc || 'yes', name } : null;
+        if (!tags && f.t.class === 'lodging') tags = { tourism: sc || 'hotel', name };
         if (tags) E.push({ type: 'node', lat: q.lat, lon: q.lon, tags }); } }
     return { elements: E }; }
 
   async function overpass(lat, lon) {
     const t0 = Date.now(), tick = setInterval(() => say(`${stage} (${Math.round((Date.now() - t0) / 1000)}초)`), 1000); let stage = '주변 지도 자료를 받는 중…';
     const A = r => `(around:${r},${lat},${lon})`;
-    const core = r => `[out:json][timeout:90];(way["building"]${A(r)};relation["building"]${A(r)};way["highway"]${A(r)};node["amenity"~"^(restaurant|cafe|bar|fast_food|pub|food_court|ice_cream|biergarten)$"]${A(r)};way["amenity"~"^(restaurant|cafe|bar|fast_food|pub)$"]${A(r)};node["shop"]["name"]${A(r)};);out geom;`;
+    const core = r => `[out:json][timeout:90];(way["building"]${A(r)};relation["building"]${A(r)};way["highway"]${A(r)};node["amenity"~"^(restaurant|cafe|bar|fast_food|pub|food_court|ice_cream|biergarten)$"]${A(r)};way["amenity"~"^(restaurant|cafe|bar|fast_food|pub)$"]${A(r)};node["shop"]["name"]${A(r)};node["tourism"~"^(hotel|motel|hostel|guest_house)$"]["name"]${A(r)};);out geom;`;
     const extra = `[out:json][timeout:90];(way["natural"~"^(water|wood|scrub|grassland|beach|sand|heath)$"]${A(R2)};relation["natural"="water"]${A(R2)};way["waterway"~"^(riverbank|dock)$"]${A(R2)};way["landuse"~"^(grass|forest|meadow|recreation_ground|village_green|cemetery|reservoir|basin)$"]${A(R)};way["leisure"~"^(park|garden|pitch|playground)$"]${A(R)};relation["leisure"="park"]${A(R)};way["amenity"~"^(parking|school)$"]${A(R)};node["natural"="tree"]${A(R)};);out geom;`;
     try {
       const ex = ask(extra, 'extra', 90000).catch(e => (console.warn('물·공원 자료 없음', e), { elements: [] }));
@@ -2871,13 +2872,15 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     for (let j = 0; j < GN; j++) for (let i = 0; i < GN; i++) hs[j * GN + i] = H0(GO + i * CELL, GO + j * CELL) - href;
     // 땅 종류 격자 (칸 가운데): 0 포장 1 잔디 2 숲 3 모래 4 물 5 주차장·마당
     const cls = { n: GN - 1, s: CELL, o: GO, a: new Uint8Array((GN - 1) * (GN - 1)) };
-    const blds = [], pois = [], trees = [], roads = [], waterPolys = [], groundNodes = [];
+    const blds = [], pois = [], trees = [], roads = [], waterPolys = [], groundNodes = [], aptG = new Map();
     const ringsOf = e => e.type === 'way' ? [P(e.geometry)] : rings(e.members.filter(m => m.role !== 'inner' && m.geometry).map(m => P(m.geometry)));
     const holesOf = e => e.type === 'relation' ? rings(e.members.filter(m => m.role === 'inner' && m.geometry).map(m => P(m.geometry))) : [];
     for (const e of osm.elements) { const t = e.tags || {};
       if (e.type === 'node') { const [x, z] = P([e])[0]; if (t.natural === 'tree') trees.push([x, z, 1]); else if (t.name) pois.push({ x, z, t }); continue; }
       if (!e.geometry && !e.members) continue;
-      if (t.building && t.building !== 'no' && e.type === 'way' || t.building && e.type === 'relation') { for (const r of ringsOf(e)) blds.push({ p: r, t }); if ((t.amenity || t.shop) && t.name) { const r = P(e.geometry || []); if (r.length) pois.push({ x: r.reduce((s, q) => s + q[0], 0) / r.length, z: r.reduce((s, q) => s + q[1], 0) / r.length, t }); } continue; }
+      if (t.building && t.building !== 'no' && e.type === 'way' || t.building && e.type === 'relation') { for (const r of ringsOf(e)) blds.push({ p: r, t }); const nm = (t.name || t.bname || '').trim(); if (nm && !t.amenity && !t.shop) { const r0 = ringsOf(e)[0] || [], c0 = r0.length ? [r0.reduce((s, q) => s + q[0], 0) / r0.length, r0.reduce((s, q) => s + q[1], 0) / r0.length] : null;
+          if (c0 && (t.tourism || /호텔|모텔|여관|게스트하우스|호스텔|리조트|hotel|motel/i.test(nm))) pois.push({ x: c0[0], z: c0[1], t: { tourism: t.tourism || 'hotel', name: nm } });
+          else if (c0 && (t.building === 'apartments' || /아파트|오피스텔/.test(nm))) { const k = nm.replace(/\s*(제?\s*[0-9A-Za-z가-하]{1,4}\s*동|[0-9]+호)$/, '').trim() || nm, g = aptG.get(k) || (aptG.set(k, { n: 0, x: 0, z: 0, lv: 0 }), aptG.get(k)); g.n++; g.x += c0[0]; g.z += c0[1]; g.lv = Math.max(g.lv, +t['building:levels'] || 0); } } if ((t.amenity || t.shop) && t.name) { const r = P(e.geometry || []); if (r.length) pois.push({ x: r.reduce((s, q) => s + q[0], 0) / r.length, z: r.reduce((s, q) => s + q[1], 0) / r.length, t }); } continue; }
       if (t.highway && e.type === 'way') { roads.push({ p: P(e.geometry), t }); continue; }
       if (t.amenity && /restaurant|cafe|bar|fast_food|pub/.test(t.amenity) && t.name) { const r = P(e.geometry || []); if (r.length) pois.push({ x: r.reduce((s, q) => s + q[0], 0) / r.length, z: r.reduce((s, q) => s + q[1], 0) / r.length, t }); continue; }
       const kind = t.natural === 'water' || /riverbank|dock/.test(t.waterway || '') || /reservoir|basin/.test(t.landuse || '') ? 4 : /wood|forest|scrub|heath/.test(t.natural || t.landuse || '') ? 2 : /beach|sand/.test(t.natural || '') ? 3 :
@@ -3000,10 +3003,12 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       quad(g, [Math.cos(a1) * .7, y + 3.4, Math.sin(a1) * .7], [Math.cos(a0) * .7, y + 3.4, Math.sin(a0) * .7], [0, y + 3.6, 0], [0, y + 3.6, 0], [0, 0], [1, 0], [1, 1], [0, 1]); } finish(me); world.add(me); }
 
     // 가게 이름판: 이름이 있는 곳. 글자판 한 장(아틀라스)에 모아 그린다
-    const CAT = p => { const a = p.t.amenity || '', s = p.t.shop || '';
+    const CAT = p => { const a = p.t.amenity || '', s = p.t.shop || ''; if (p.t.apt) return CATS.apt; if (p.t.tourism) return CATS.lodging;
       return /bakery|pastry|confectionery/.test(a + s) ? CATS.bakery : /fast_food/.test(a) ? CATS.fast : /restaurant|food_court/.test(a) ? CATS.food : /cafe|ice_cream|coffee|tea/.test(a + s) ? CATS.cafe : /bar|pub|biergarten/.test(a) ? CATS.bar :
         /convenience|supermarket|grocery/.test(s) ? CATS.conv : /clothes|shoes|fashion|boutique|bag/.test(s) ? CATS.clothes : /beauty|hairdresser|cosmetics/.test(s) ? CATS.beauty : CATS.shop; };
-    const list = pois.filter(p => p.t.name && Math.hypot(p.x, p.z) < R).map(p => ({ ...p, cat: CAT(p), d: Math.hypot(p.x, p.z) })).sort((a, b) => a.d - b.d).slice(0, PHONE ? 60 : 120);
+    for (const [k, g] of aptG) pois.push({ x: g.x / g.n, z: g.z / g.n, t: { name: k, apt: 1, lv: g.lv } });
+    const all = pois.filter(p => p.t.name && Math.hypot(p.x, p.z) < R).map(p => ({ ...p, cat: CAT(p), d: Math.hypot(p.x, p.z) })).sort((a, b) => a.d - b.d), kc = p => p.cat[2] === 'lodging' || p.cat[2] === 'apt';
+    const list = all.filter(p => !kc(p)).slice(0, PHONE ? 60 : 120).concat(all.filter(p => p.cat[2] === 'lodging').slice(0, 30), all.filter(p => p.cat[2] === 'apt').slice(0, PHONE ? 30 : 50));
     const AW = 2048, LW = 256, LH = 64, cols = AW / LW, rowsN = Math.ceil(list.length / cols) || 1, AH = 2 ** Math.ceil(Math.log2(rowsN * LH)), atlas = cv(AW, Math.max(64, AH)), x2 = atlas.getContext('2d');
     x2.font = '600 30px "Pretendard","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif'; x2.textBaseline = 'middle';
     const labels = new Node('labels'); world.add(labels);
@@ -3013,7 +3018,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       x2.fillStyle = '#ffa45c'; x2.beginPath(); x2.arc(ox + 18, ay + LH / 2, 7, 0, 7); x2.fill(); x2.fillStyle = '#fff'; x2.fillText(name, ox + 32, ay + LH / 2 + 1);
       const sw = w / LH * 1.1, sh = 1.1, u0 = ox / AW, u1 = (ox + w) / AW, v0 = (ay + 4) / atlas.height, v1 = (ay + LH - 4) / atlas.height;
       const geo = new Geometry({ position: new Float32Array([-sw / 2, -sh / 2, 0, sw / 2, -sh / 2, 0, sw / 2, sh / 2, 0, -sw / 2, sh / 2, 0]), normal: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), uv: new Float32Array([u0, v1, u1, v1, u1, v0, u0, v0]), index: new Uint32Array([0, 1, 2, 0, 2, 3]) }); computeTangents(geo);
-      const n = meshNode(geo, lm); n.castShadow = false; const gy = hAt(p.x, p.z); n.at(p.x, gy + 4.6 + (i % 3) * .5, p.z); n.poi = p; p.node = n; labels.add(n); });
+      const n = meshNode(geo, lm); n.castShadow = false; const gy = hAt(p.x, p.z); n.at(p.x, gy + (p.t.apt ? Math.max(4.6, (p.t.lv || 12) * FH + 2) : 4.6 + (i % 3) * .5), p.z); n.poi = p; p.node = n; labels.add(n); });
     const at = tex(atlas); at.wrap = 'clamp'; lm.maps.base = at; lm.maps.emissive = at; lm.changed();
     // ---------- 간판: 가게 이름을 실제 간판처럼(상자 간판 + 세로 돌출 간판) ----------
     { const SH = 96, SF = '800 64px "Pretendard","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif', AW2 = 2048;
@@ -3021,7 +3026,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       const mc = cv(8, 8).getContext('2d'); mc.font = SF;
       const segD = (x, z, a, c) => { const dx = c[0] - a[0], dz = c[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2)); return [Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z), t]; };
       const jobs = [];
-      for (const o of list) { let best = null;
+      for (const o of list) { if (o.t.apt) continue; let best = null;
         for (const b of bInfo) { if (o.x < b.x0 - 25 || o.x > b.x1 + 25 || o.z < b.z0 - 25 || o.z > b.z1 + 25) continue; const inside = inPoly(o.x, o.z, b.p);
           for (let k = 0; k < b.p.length; k++) { const a = b.p[k], c = b.p[(k + 1) % b.p.length], L = Math.hypot(c[0] - a[0], c[1] - a[1]); if (L < 2.5) continue; const [d, t] = segD(o.x, o.z, a, c), sc = d - (inside ? 30 : 0);
             if (!best || sc < best.sc) best = { b, k, a, c, L, t, sc, d }; } }
