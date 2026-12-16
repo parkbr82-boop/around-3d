@@ -2661,9 +2661,8 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     m.fillStyle = 'rgb(0,200,0)'; m.fillRect(0, 0, W, H); e.fillStyle = '#000'; e.fillRect(0, 0, W, H);
     const cols = ['#c0392b', '#1f6fb2', '#2e8b57', '#d35400', '#6c3483', '#b7950b', '#17202a', '#e9e3d5'];
     for (let i = 0; i < 2; i++) { const x = i * W / 2, c = pick(cols);
-      b.fillStyle = '#2a2d31'; b.fillRect(x, 0, W / 2, H); b.fillStyle = c; b.fillRect(x + 4, 10, W / 2 - 8, 70); // 간판 띠
-      e.fillStyle = c; e.globalAlpha = .9; e.fillRect(x + 4, 10, W / 2 - 8, 70); e.globalAlpha = 1;
-      b.fillStyle = 'rgba(255,255,255,.85)'; e.fillStyle = '#fff'; for (let k = 0; k < 4; k++) { const w = 22 + rnd() * 26, xx = x + 26 + k * 52; b.fillRect(xx, 30, w, 30); e.fillRect(xx, 30, w, 30); } // 글자 덩어리
+      b.fillStyle = '#2a2d31'; b.fillRect(x, 0, W / 2, H); b.fillStyle = '#3a3e44'; b.fillRect(x + 4, 10, W / 2 - 8, 70); // 간판 자리(진짜 간판은 따로 붙임)
+      b.fillStyle = c; b.globalAlpha = .35; b.fillRect(x + 4, 74, W / 2 - 8, 6); b.globalAlpha = 1; e.fillStyle = c; e.globalAlpha = .3; e.fillRect(x + 4, 74, W / 2 - 8, 6); e.globalAlpha = 1;
       const g = b.createLinearGradient(0, 95, 0, H); g.addColorStop(0, '#41505c'); g.addColorStop(1, '#14191e'); b.fillStyle = g; b.fillRect(x + 8, 95, W / 2 - 16, H - 100);
       m.fillStyle = 'rgb(0,15,0)'; m.fillRect(x + 8, 95, W / 2 - 16, H - 100);
       e.fillStyle = `rgb(255,${200 + rnd() * 40 | 0},${150 + rnd() * 50 | 0})`; e.globalAlpha = .55; e.fillRect(x + 8, 95, W / 2 - 16, H - 100); e.globalAlpha = 1;
@@ -3045,7 +3044,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       const st = tex(sc2); st.wrap = 'clamp';
       const sm = new Material({ baseColor: [1, 1, 1, 1], roughness: .35, emissive: [1, 1, 1], emissiveStrength: .5, doubleSided: true, maps: { base: st, emissive: st } }); sm.name = 'sign';
       const UV = (x, y) => [x / AW2, y / AH2];
-      for (const j of jobs) { const { a, ux, uz, nx, nz, cen, ww, b } = j, g = gb(sm, a[0], a[1]), hh = .85 * (ww > 3 ? 1 : .9), off = .22, yc = b.base + (b.shopH || 3.6) - .62;
+      for (const j of jobs) { const { a, ux, uz, nx, nz, cen, ww, b } = j, g = gb(sm, a[0], a[1]), hh = ww > 3 ? 1 : .9, off = .22, yc = b.base + (b.shopH || 3.6) - .62;
         const P = (along, y, out) => [a[0] + ux * along + nx * out, y, a[1] + uz * along + nz * out], l = cen - ww / 2, r = cen + ww / 2, y0 = yc - hh / 2, y1 = yc + hh / 2, [px, py] = j.at, e = UV(px + 6, py + 6);
         quad(g, P(l, y0, off), P(r, y0, off), P(r, y1, off), P(l, y1, off), UV(px, py + SH), UV(px + j.pw, py + SH), UV(px + j.pw, py), UV(px, py));
         quad(g, P(l, y1, off), P(r, y1, off), P(r, y1, .02), P(l, y1, .02), e, e, e, e); quad(g, P(r, y0, .02), P(r, y0, off), P(l, y0, off), P(l, y0, .02), e, e, e, e);
@@ -3132,7 +3131,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
 
   // 이름판은 카메라 쪽을 보고, 가까운 것만 보인다
   // 가게 이름: 화면 위 글자(선명함). 가까운 것부터, 겹치면 뺀다
-  eng.onUpdate(() => { if (!place) return; const c = eng.camera, W = innerWidth, H = innerHeight, walk = eng.mode === 'walk', far = walk ? 180 : 700, max = walk ? (PHONE ? 14 : 24) : (PHONE ? 22 : 40);
+  eng.onUpdate(() => { if (!place) return; const c = eng.camera, W = innerWidth, H = innerHeight, walk = eng.mode === 'walk', far = walk ? 90 : 700, max = walk ? (PHONE ? 5 : 8) : (PHONE ? 22 : 40);
     const vp = m4.mul(m4.persp(c.fov, W / H, c.near), m4.lookAt(c.position, c.target)), tg = walk ? c.position : c.target, used = [];
     const cand = place.list.map(p => ({ p, d: Math.hypot(p.x - tg[0], p.z - tg[2]), dc: Math.hypot(p.x - c.position[0], p.z - c.position[2]) })).sort((a, b) => a.d - b.d);
     let n = 0; for (const { p, dc } of cand) { const el = p.el; if (!el) continue; let show = n < max && dc < far;
