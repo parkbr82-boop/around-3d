@@ -2937,7 +2937,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
 
     // 건물
     const LV = { house: 2, detached: 2, residential: 4, apartments: 13, commercial: 5, retail: 3, office: 8, hotel: 10, industrial: 2.5, warehouse: 2.5, school: 4, university: 5, church: 3, garage: 1, garages: 1, shed: 1, kiosk: 1, hospital: 7, public: 4, yes: 0 };
-    const poiIn = new Set();
+    const poiIn = new Set(), bInfo = [];
     for (const b of blds) { let p = b.p.slice(); if (p.length > 1 && p[0][0] === p[p.length - 1][0] && p[0][1] === p[p.length - 1][1]) p.pop(); if (p.length < 3) continue; if (area2(p) < 0) p.reverse();
       const t = b.t, ar = area2(p); if (ar < 4) continue;
       let lv = parseFloat(t['building:levels']), hgt = parseFloat(t.height);
@@ -2948,6 +2948,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       const hasShop = /commercial|retail|kiosk|hotel/.test(t.building) || pois.some(o => !poiIn.has(o) && inPoly(o.x, o.z, p) && poiIn.add(o)) ;
       const kind = t.building === 'apartments' || (lv >= 10 && ar < 2500 && /residential|yes/.test(t.building)) ? 'apt' : /office|commercial|hotel|hospital/.test(t.building) && lv >= 5 || lv >= 15 ? 'glass' : 'res';
       const wm = pick(M[kind]), shopH = hasShop && lv >= 1 && mh === 0 ? Math.min(4, hgt) : 0;
+      if (mh === 0) bInfo.push({ p, base, shopH, top, lv, x0: Math.min(...p.map(q => q[0])), x1: Math.max(...p.map(q => q[0])), z0: Math.min(...p.map(q => q[1])), z1: Math.max(...p.map(q => q[1])), used: {} });
       let u = 0;
       for (let k = 0; k < p.length; k++) { const a = p[k], c = p[(k + 1) % p.length], L = Math.hypot(c[0] - a[0], c[1] - a[1]); if (L < .05) continue;
         const g = gb(wm, cx, cz, true), A = [a[0], 0, a[1]], C = [c[0], 0, c[1]], at = (q, y) => [q[0], y, q[2]];
@@ -3010,6 +3011,50 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       const geo = new Geometry({ position: new Float32Array([-sw / 2, -sh / 2, 0, sw / 2, -sh / 2, 0, sw / 2, sh / 2, 0, -sw / 2, sh / 2, 0]), normal: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), uv: new Float32Array([u0, v1, u1, v1, u1, v0, u0, v0]), index: new Uint32Array([0, 1, 2, 0, 2, 3]) }); computeTangents(geo);
       const n = meshNode(geo, lm); n.castShadow = false; const gy = hAt(p.x, p.z); n.at(p.x, gy + 4.6 + (i % 3) * .5, p.z); n.poi = p; p.node = n; labels.add(n); });
     const at = tex(atlas); at.wrap = 'clamp'; lm.maps.base = at; lm.maps.emissive = at; lm.changed();
+    // ---------- 간판: 가게 이름을 실제 간판처럼(상자 간판 + 세로 돌출 간판) ----------
+    { const SH = 96, SF = '800 64px "Pretendard","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif', AW2 = 2048;
+      const STY = [['#f7f5ef', '#c8102e'], ['#f7f5ef', '#0a3d91'], ['#f7f5ef', '#1d1d1d'], ['#c8102e', '#fff'], ['#0a4aa8', '#fff'], ['#0b6b35', '#fff'], ['#e8650f', '#fff'], ['#1a1a1a', '#ffd23f'], ['#121212', '#ff5aa5', 1], ['#121212', '#4ff0ff', 1], ['#3a1f12', '#ffe8b0'], ['#ffd400', '#1a1a1a']];
+      const mc = cv(8, 8).getContext('2d'); mc.font = SF;
+      const segD = (x, z, a, c) => { const dx = c[0] - a[0], dz = c[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2)); return [Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z), t]; };
+      const jobs = [];
+      for (const o of list) { let best = null;
+        for (const b of bInfo) { if (o.x < b.x0 - 25 || o.x > b.x1 + 25 || o.z < b.z0 - 25 || o.z > b.z1 + 25) continue; const inside = inPoly(o.x, o.z, b.p);
+          for (let k = 0; k < b.p.length; k++) { const a = b.p[k], c = b.p[(k + 1) % b.p.length], L = Math.hypot(c[0] - a[0], c[1] - a[1]); if (L < 2.5) continue; const [d, t] = segD(o.x, o.z, a, c), sc = d - (inside ? 30 : 0);
+            if (!best || sc < best.sc) best = { b, k, a, c, L, t, sc, d }; } }
+        if (!best || best.d > 25 && best.sc > -1) continue;
+        const { b, k, L } = best; let a = best.a, c = best.c, tt = best.t, ux = (c[0] - a[0]) / L, uz = (c[1] - a[1]) / L; const mx = (a[0] + c[0]) / 2, mz = (a[1] + c[1]) / 2;
+        if (!inPoly(mx + uz * .3, mz - ux * .3, b.p)) { [a, c] = [c, a]; ux = -ux; uz = -uz; tt = 1 - tt; } const nx = -uz, nz = ux; // 바깥쪽 = (-uz, ux)
+        const name = o.t.name.replace(/\s*\(.*?\)\s*/g, ' ').trim() || o.t.name, tw = mc.measureText(name).width; let ww = Math.min(L * .9, Math.max(2.2, .85 * (tw + 70) / SH), 9.5); if (ww < 1.6) continue;
+        const used = b.used[k] || (b.used[k] = []); let cen = Math.max(ww / 2 + .1, Math.min(L - ww / 2 - .1, tt * L)), ok = false;
+        for (const s0 of [0, 1, -1, 2, -2, 3, -3]) { const cc = cen + s0 * (ww * .55); if (cc - ww / 2 < 0 || cc + ww / 2 > L) continue; if (used.every(([l, r]) => cc + ww / 2 + .2 < l || cc - ww / 2 - .2 > r)) { cen = cc; ok = true; break; } }
+        if (!ok) continue; used.push([cen - ww / 2, cen + ww / 2]);
+        const sty = STY[Math.floor(rnd() * STY.length)], vert = b.lv >= 3 && [...name.replace(/\s/g, '')].length <= 6 && rnd() < .55;
+        jobs.push({ name, tw, ww, a, ux, uz, nx, nz, cen, L, b, sty, vert, chars: [...name.replace(/\s/g, '')].slice(0, 6) }); }
+      // 아틀라스 자리 잡기(가로 간판 줄, 세로 간판 줄)
+      let ax = 0, ay = 0, rowH = 0; const put = (w, h) => { if (ax + w > AW2) { ax = 0; ay += rowH; rowH = 0; } const r = [ax, ay]; ax += w; rowH = Math.max(rowH, h); return r; };
+      for (const j of jobs) { j.pw = Math.min(AW2, Math.round(j.ww / .85 * SH)); j.at = put(j.pw, SH); }
+      for (const j of jobs) if (j.vert) j.vat = put(SH, SH * j.chars.length + 24);
+      const AH2 = 2 ** Math.ceil(Math.log2(Math.max(64, ay + rowH))), sc2 = cv(AW2, AH2), sx = sc2.getContext('2d'); sx.textBaseline = 'middle'; sx.textAlign = 'center';
+      const face = (x, y, w, h, [bg, fg, neon]) => { sx.fillStyle = bg; sx.fillRect(x, y, w, h);
+        if (!neon) { const gr = sx.createLinearGradient(0, y, 0, y + h); gr.addColorStop(0, 'rgba(255,255,255,.10)'); gr.addColorStop(.5, 'rgba(255,255,255,0)'); gr.addColorStop(1, 'rgba(0,0,0,.12)'); sx.fillStyle = gr; sx.fillRect(x, y, w, h); }
+        sx.strokeStyle = neon ? fg : 'rgba(0,0,0,.35)'; sx.lineWidth = neon ? 3 : 4; sx.strokeRect(x + 3, y + 3, w - 6, h - 6); };
+      for (const j of jobs) { const [x, y] = j.at, [bg, fg, neon] = j.sty; face(x, y, j.pw, SH, j.sty); sx.font = SF; sx.fillStyle = fg; if (neon) { sx.shadowColor = fg; sx.shadowBlur = 14; }
+        sx.fillText(j.name, x + j.pw / 2, y + SH / 2 + 3, j.pw - 40); sx.shadowBlur = 0;
+        if (j.vert) { const [vx, vy] = j.vat, vh = SH * j.chars.length + 24, st = STY[(STY.indexOf(j.sty) + 3) % STY.length]; face(vx, vy, SH, vh, st); sx.fillStyle = st[1]; if (st[2]) { sx.shadowColor = st[1]; sx.shadowBlur = 14; }
+          j.chars.forEach((ch, i) => sx.fillText(ch, vx + SH / 2, vy + 12 + SH * (i + .5) + 3, SH - 16)); sx.shadowBlur = 0; } }
+      const st = tex(sc2); st.wrap = 'clamp';
+      const sm = new Material({ baseColor: [1, 1, 1, 1], roughness: .35, emissive: [1, 1, 1], emissiveStrength: .5, doubleSided: true, maps: { base: st, emissive: st } }); sm.name = 'sign';
+      const UV = (x, y) => [x / AW2, y / AH2];
+      for (const j of jobs) { const { a, ux, uz, nx, nz, cen, ww, b } = j, g = gb(sm, a[0], a[1]), hh = .85 * (ww > 3 ? 1 : .9), off = .22, yc = b.base + (b.shopH || 3.6) - .62;
+        const P = (along, y, out) => [a[0] + ux * along + nx * out, y, a[1] + uz * along + nz * out], l = cen - ww / 2, r = cen + ww / 2, y0 = yc - hh / 2, y1 = yc + hh / 2, [px, py] = j.at, e = UV(px + 6, py + 6);
+        quad(g, P(l, y0, off), P(r, y0, off), P(r, y1, off), P(l, y1, off), UV(px, py + SH), UV(px + j.pw, py + SH), UV(px + j.pw, py), UV(px, py));
+        quad(g, P(l, y1, off), P(r, y1, off), P(r, y1, .02), P(l, y1, .02), e, e, e, e); quad(g, P(r, y0, .02), P(r, y0, off), P(l, y0, off), P(l, y0, .02), e, e, e, e);
+        quad(g, P(r, y0, off), P(r, y0, .02), P(r, y1, .02), P(r, y1, off), e, e, e, e); quad(g, P(l, y0, .02), P(l, y0, off), P(l, y1, off), P(l, y1, .02), e, e, e, e);
+        if (j.vert) { const n = j.chars.length, vh = .62 * n + .16, along = r + .35 < j.L ? r + .35 : l - .35, vy0 = Math.min(b.top - vh - .3, b.base + 4.4), vy1 = vy0 + vh, t2 = .07, o0 = .15, o1 = .79, [vx, vy] = j.vat, H = SH * n + 24;
+          if (vy0 > b.base + 3) { const Q = (o, y, s) => P(along + s * t2, y, o), A = UV(vx, vy + H), B = UV(vx + SH, vy + H), C = UV(vx + SH, vy), D = UV(vx, vy), e2 = UV(vx + 6, vy + 6);
+            quad(g, Q(o1, vy0, 1), Q(o0, vy0, 1), Q(o0, vy1, 1), Q(o1, vy1, 1), A, B, C, D); quad(g, Q(o0, vy0, -1), Q(o1, vy0, -1), Q(o1, vy1, -1), Q(o0, vy1, -1), A, B, C, D);
+            quad(g, Q(o1, vy0, 1), Q(o1, vy0, -1), Q(o1, vy1, -1), Q(o1, vy1, 1), e2, e2, e2, e2); quad(g, Q(o0, vy1, 1), Q(o1, vy1, 1), Q(o1, vy1, -1), Q(o0, vy1, -1), e2, e2, e2, e2); quad(g, Q(o0, vy0, -1), Q(o1, vy0, -1), Q(o1, vy0, 1), Q(o0, vy0, 1), e2, e2, e2, e2); } } }
+      globalThis.__SIGNS = jobs.map(j => [j.a[0] + j.ux * j.cen, j.b.base + 3, j.a[1] + j.uz * j.cen, j.nx, j.nz, j.name]); signMat = sm; console.log('간판', jobs.length, '세로', jobs.filter(j => j.vert).length, '아틀라스', AW2 + 'x' + AH2); }
     // 막대: 이름판 아래 가는 줄
     { for (const p of list) { const g = gb(M.pole, p.x, p.z), y = hAt(p.x, p.z), top = p.node.position[1] - .55, w = .03; quad(g, [p.x - w, y, p.z], [p.x + w, y, p.z], [p.x + w, top, p.z], [p.x - w, top, p.z], [0, 0], [1, 0], [1, 1], [0, 1]); quad(g, [p.x + w, y, p.z], [p.x - w, y, p.z], [p.x - w, top, p.z], [p.x + w, top, p.z], [0, 0], [1, 0], [1, 1], [0, 1]); } finish(world); }
 
@@ -3029,12 +3074,12 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   }
 
   // ---------- 시간·날씨 ----------
-  let timeMode = 'now', wx = 'live', LW = null;
+  let timeMode = 'now', wx = 'live', LW = null, signMat = null;
   function setTime(m) { timeMode = m; const sun = m === 'now' && place ? sunAt(place.lat, place.lon, Date.now()) : m === 'day' ? { elevation: .9, azimuth: 2.2 } : m === 'dusk' ? { elevation: .03, azimuth: 2.9 } : { elevation: -.35, azimuth: 2.4 };
     S.sun.elevation = sun.elevation; S.sun.azimuth = sun.azimuth; const night = Math.max(0, Math.min(1, (.12 - sun.elevation) / .2));
     for (const ms of [M.res, M.apt, M.glass, M.shop]) for (const m of ms) { m.emissiveStrength = night * (ms === M.shop ? 4 : ms === M.glass ? .9 : 1.6); m.changed(); }
     M.lamp.emissiveStrength = night * 30; M.lamp.changed();
-    if (place) { for (const n of place.lampNodes) n.light.intensity = night * 260; const lm = place.labels.children[0]?.mesh.primitives[0].material; if (lm) { lm.emissiveStrength = .6 + night * 1.2; lm.changed(); } }
+    if (place) { for (const n of place.lampNodes) n.light.intensity = night * 260; const lm = place.labels.children[0]?.mesh.primitives[0].material; if (lm) { lm.emissiveStrength = .6 + night * 1.2; lm.changed(); } if (signMat) { signMat.emissiveStrength = .35 + night * 2.2; signMat.changed(); } }
     document.querySelectorAll('[data-t]').forEach(b => b.classList.toggle('on', b.dataset.t === m)); }
   function setWx(w) { wx = w; document.querySelectorAll('[data-w]').forEach(b => b.classList.toggle('on', b.dataset.w === w));
     if (w === 'live') { liveWeather(); return; } $('wx').textContent = '';
