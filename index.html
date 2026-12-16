@@ -2180,7 +2180,7 @@ class OrbitControls {
     const move = (dx, dy) => { if (!this.pan) return; const s = this.distance * 1.1 / Math.max(300, canvas.clientHeight), cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), k = 1 / Math.max(.35, Math.sin(this.pitch));
       this.target[0] += (-sy * dx - cy * dy * k) * s; this.target[2] += (cy * dx - sy * dy * k) * s; this.onPan?.(this.target); };
     canvas.addEventListener('contextmenu', e => e.preventDefault());
-    canvas.addEventListener('pointerdown', e => { if (!this.enabled) return; canvas.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); btn = e.button; mod = e.shiftKey || e.ctrlKey || e.metaKey; pinch = 0; ang = null; mid = null; });
+    canvas.addEventListener('pointerdown', e => { if (!this.enabled) return; try { canvas.setPointerCapture(e.pointerId); } catch { } pts.set(e.pointerId, [e.clientX, e.clientY]); btn = e.button; mod = e.shiftKey || e.ctrlKey || e.metaKey; pinch = 0; ang = null; mid = null; });
     const up = e => { pts.delete(e.pointerId); pinch = 0; ang = null; mid = null; }; canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
     canvas.addEventListener('pointermove', e => { if (!this.enabled || !pts.has(e.pointerId)) return; const [x, y] = pts.get(e.pointerId), dx = e.clientX - x, dy = e.clientY - y;
       pts.set(e.pointerId, [e.clientX, e.clientY]);
