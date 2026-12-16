@@ -2838,9 +2838,10 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
         for (let j = 0, o = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const d = j * w + i, cc2 = d + 1, a = d + w, bb = a + 1; I.set([a, bb, cc2, a, cc2, d], o); o += 6; }
         const geo = new Geometry({ position: P, normal: N, uv: U, index: I }); geo.color = C; computeTangents(geo); groundNodes.push(meshNode(geo, M.ground)); } }
     // 가장자리 바깥 큰 판 (색은 포장) (지평선까지)
-    { const g = gb(M.pave, 0, 0), y = level != null ? level + .3 : Math.min(...[0, GN - 1].flatMap(j => [0, GN - 1].map(i => hs[j * GN + i]))) - 1, E = 6000;
+    { const g = gb(M.pave, 0, 0), y0 = level != null ? level + .3 : Math.min(...[0, GN - 1].flatMap(j => [0, GN - 1].map(i => hs[j * GN + i]))) - 1, E = 6000;
       const ring = [[-R2, -R2], [R2, -R2], [R2, R2], [-R2, R2]], out = [[-E, -E], [E, -E], [E, E], [-E, E]];
-      for (let k = 0; k < 4; k++) { const a = ring[k], b = ring[(k + 1) % 4], c = out[(k + 1) % 4], d = out[k]; quad(g, [c[0], y, c[1]], [d[0], y, d[1]], [a[0], y - .01, a[1]], [b[0], y - .01, b[1]], [c[0], c[1]], [d[0], d[1]], [a[0], a[1]], [b[0], b[1]]); } }
+      const n = cls.n, wetSide = k => { let w = 0; for (let t = 0; t < n; t++) { const [i, j] = k === 0 ? [t, 0] : k === 1 ? [n - 1, t] : k === 2 ? [t, n - 1] : [0, t]; if (cls.a[j * n + i] === 4) w++; } return level != null && w > n * .4; };
+      for (let k = 0; k < 4; k++) { const y = wetSide(k) ? level - 6 : y0; const a = ring[k], b = ring[(k + 1) % 4], c = out[(k + 1) % 4], d = out[k]; quad(g, [c[0], y, c[1]], [d[0], y, d[1]], [a[0], y - .01, a[1]], [b[0], y - .01, b[1]], [c[0], c[1]], [d[0], d[1]], [a[0], a[1]], [b[0], b[1]]); } }
 
     // 길: 3m 마다 나눠 지형을 따라 붙인다
     const RW = { motorway: 14, trunk: 12, primary: 11, secondary: 9, tertiary: 7.5, residential: 5.5, unclassified: 5, living_street: 4.5, service: 3.5, pedestrian: 5, track: 3, motorway_link: 6, trunk_link: 6, primary_link: 6, secondary_link: 6, tertiary_link: 5 };
@@ -2951,7 +2952,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     // 걷기 시작점: 가운데에서 가장 가까운 길
     let sp = [0, 0], best = 1e9, sy = 0; for (const r of roads) if (r.pts) for (let k = 0; k + 1 < r.pts.length; k++) { const q = r.pts[k], d = Math.hypot(q[0], q[1]) - (r.foot ? 0 : 15); if (d < best && !blocked(q[0], q[1])) { best = d; sp = q; const n = r.pts[k + 1]; sy = Math.atan2(-(n[0] - q[0]), -(n[1] - q[1])); } } place.start = sp; place.startYaw = sy;
     eng.controls.target = [0, hAt(0, 0) + 2, 0]; eng.controls.t.distance = 260; eng.controls.t.pitch = .62;
-    poiList(); setTime(timeMode); if (wx === 'live') liveWeather();
+    poiList(); setTime(timeMode); if (wx === 'live') setTimeout(liveWeather, 800);
     console.log('만듦', ((performance.now() - t0) / 1000).toFixed(1) + 's', { blds: blds.length, roads: roads.length, pois: list.length, trees: nt, lamps: lamps.length, level });
     info.textContent = `${eng.backend === 'webgpu' ? '' : '가벼운 모드 · '}건물 ${blds.length} · 길 ${roads.length} · 가게 ${list.length} · 나무 ${nt}`;
   }
@@ -2974,8 +2975,9 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   const hm = t => t ? t.slice(11, 16) : '';
   async function liveWeather() { if (!place) return; const { lat, lon } = place, la = lat.toFixed(2), lo = lon.toFixed(2); $('wx').textContent = '날씨 받는 중…';
     try {
-      const w = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${la}&longitude=${lo}&current=temperature_2m,precipitation,rain,showers,snowfall,weather_code,cloud_cover,visibility,wind_speed_10m,wind_direction_10m,wind_gusts_10m&daily=sunrise,sunset&forecast_days=1&timezone=auto&wind_speed_unit=ms`)).json();
-      let m = null; try { m = await (await fetch(`https://marine-api.open-meteo.com/v1/marine?latitude=${la}&longitude=${lo}&current=wave_height,wave_direction,wave_period,swell_wave_height,swell_wave_direction,swell_wave_period,sea_surface_temperature,sea_level_height_msl&hourly=sea_level_height_msl&forecast_days=2&timezone=auto`)).json(); } catch { }
+      const get = async u => { for (let k = 0; k < 3; k++) { try { const r = await fetch(u, { signal: AbortSignal.timeout(15000) }); if (r.ok) return await r.json(); } catch { } await new Promise(r => setTimeout(r, 2000)); } throw new Error('날씨 서버 응답 없음'); };
+      const w = await get(`https://api.open-meteo.com/v1/forecast?latitude=${la}&longitude=${lo}&current=temperature_2m,precipitation,rain,showers,snowfall,weather_code,cloud_cover,visibility,wind_speed_10m,wind_direction_10m,wind_gusts_10m&daily=sunrise,sunset&forecast_days=1&timezone=auto&wind_speed_unit=ms`);
+      let m = null; try { m = await get(`https://marine-api.open-meteo.com/v1/marine?latitude=${la}&longitude=${lo}&current=wave_height,wave_direction,wave_period,swell_wave_height,swell_wave_direction,swell_wave_period,sea_surface_temperature,sea_level_height_msl&hourly=sea_level_height_msl&forecast_days=2&timezone=auto`); } catch { }
       LW = { w, m, at: Date.now() }; applyLive();
     } catch (e) { console.warn('날씨 실패', e); $('wx').textContent = '날씨를 못 받았어요'; } }
   function applyLive() { if (!LW || wx !== 'live') return; const c = LW.w.current, code = c.weather_code;
