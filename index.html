@@ -577,11 +577,24 @@ fn agx(c0: vec3f) -> vec3f {
   let l = dot(c, vec3f(.2126, .7152, .0722)); c = l + (c - l) * 1.3; c = pow(max(c, vec3f(0.)), vec3f(1.08)); // 'punchy' 보정: 채도·대비 조금 올림
   c = mi * c; return pow(max(c, vec3f(0.)), vec3f(2.2)); // 결과는 화면 감마 → 선형으로 돌려 놓고 마지막에 sRGB
 }
+// Khronos PBR Neutral 톤 (색·채도를 그대로 두고 밝은 곳만 눌러 줌)
+fn neutral(c0: vec3f) -> vec3f {
+  let x = min(c0.r, min(c0.g, c0.b)); let off = select(.04, x - 6.25 * x * x, x < .08); var c = c0 - off;
+  let pk = max(c.r, max(c.g, c.b)); if (pk < .76) { return c; }
+  let np = 1. - .24 * .24 / (pk + .24 - .76); c *= np / pk; let g = 1. - 1. / (.15 * (pk - np) + 1.); return mix(c, vec3f(np), g);
+}
+// ACES (Hill 근사, 대비 강한 영화 톤)
+fn aces(c0: vec3f) -> vec3f {
+  let i = mat3x3f(vec3f(.59719, .07600, .02840), vec3f(.35458, .90834, .13383), vec3f(.04823, .01566, .83777));
+  let o = mat3x3f(vec3f(1.60475, -.10208, -.00327), vec3f(-.53108, 1.10813, -.07276), vec3f(-.07367, -.00605, 1.07602));
+  let v = i * c0; let a = v * (v + .0245786) - .000090537; let b = v * (.983729 * v + .4329510) + .238081; return clamp(o * (a / b), vec3f(0.), vec3f(1.));
+}
 fn srgb(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1. / 2.4)) - .055, c * 12.92, c <= vec3f(.0031308)); }
 @fragment fn fsFinal(q: QOut) -> @location(0) vec4f {
   let hdr = textureSampleLevel(tIn, sIn, q.uv, 0.).rgb; let bl = textureSampleLevel(tBloom, sIn, q.uv, 0.).rgb;
   let wb = vec3f(1. + GR.a.x * .12, 1. - GR.a.y * .08, 1. - GR.a.x * .12); // 색온도·색조(밝기는 그대로)
-  var c = mix(hdr, bl, P.y) * P.z * EXPO[1] * wb / dot(wb, vec3f(.2126, .7152, .0722)); c = agx(c);
+  var c = mix(hdr, bl, P.y) * P.z * EXPO[1] * wb / dot(wb, vec3f(.2126, .7152, .0722));
+  if (P.x > 1.5) { c = aces(c * .8); } else if (P.x > .5) { c = neutral(c * .85); } else { c = agx(c); }
   // 색 보정: 채도 → 대비(가운데 회색 기준) → 어두운 곳·밝은 곳 색 → 가장자리
   let l = dot(c, vec3f(.2126, .7152, .0722)); c = max(mix(vec3f(l), c, GR.a.z), vec3f(0.));
   c = .18 * pow(c / .18, vec3f(GR.a.w)); c = c * GR.gain.rgb + GR.lift.rgb * (1. - clamp(c, vec3f(0.), vec3f(1.)));
@@ -670,12 +683,22 @@ fn lin(d: f32) -> f32 { return F.texels.w / max(d, 1e-7); }
   let s0 = vec3f(uv * .045 + vec2f(t * .011, t * .006), t * .01); let s1 = vec3f(uv * .11 - vec2f(t * .02, -t * .013), t * .02 + .5);
   let h0 = textureSampleLevel(tNoise, sRep, s0, 0.).b; let hx0 = textureSampleLevel(tNoise, sRep, s0 + vec3f(.004, 0., 0.), 0.).b; let hz0 = textureSampleLevel(tNoise, sRep, s0 + vec3f(0., .004, 0.), 0.).b;
   let h1 = textureSampleLevel(tNoise, sRep, s1, 0.).b; let hx1 = textureSampleLevel(tNoise, sRep, s1 + vec3f(.004, 0., 0.), 0.).b; let hz1 = textureSampleLevel(tNoise, sRep, s1 + vec3f(0., .004, 0.), 0.).b;
-  let fade = exp(-dist * .012); let gx = ((hx0 - h0) * 1.3 + (hx1 - h1) * .9) * 9. * fade * WU.deep.w; let gz = ((hz0 - h0) * 1.3 + (hz1 - h1) * .9) * 9. * fade * WU.deep.w;
+  let fade = exp(-dist * .012) * .8 + .2 * exp(-dist * .003); let gx = ((hx0 - h0) * 1.3 + (hx1 - h1) * .9) * 9. * fade * WU.deep.w; let gz = ((hz0 - h0) * 1.3 + (hz1 - h1) * .9) * 9. * fade * WU.deep.w;
   var N = normalize(v.n + vec3f(-gx, 0., -gz)); if (dot(N, V) < .02) { N = normalize(N + V * (.02 - dot(N, V))); }
   let nv = max(dot(N, V), 1e-3); let Fr = .02 + .98 * pow(1. - nv, 5.);
-  let R = reflect(-V, N); let rough = mix(.02, .12, 1. - fade);
+  let R = reflect(-V, N); let rough = mix(.045, .16, 1. - fade);
   var refl = textureSampleLevel(tEnv, sLin, vec3f(R.x, max(R.y, .01), R.z), rough * (F.fog.w - 1.) * 2.).rgb;
-  if (WU.grid.z > 1.5) { let suv = v.pos.xy * F.screen.zw + (N.xz - v.n.xz * .5) * vec2f(.05, .02) * fade + vec2f(0., (v.wp.y - WU.p.z) * .015); refl = textureSampleLevel(tRefl, sLin, clamp(suv, vec2f(.001), vec2f(.999)), 0.).rgb; }
+  if (WU.grid.z > 1.5) {
+    // 거울 화면: 잔물결로 크게 일그러뜨리고, 세로로 번지게 여러 번 읽어 거친 물결 반사를 만든다(멀수록 더 번짐)
+    let rp = WU.deep.w; let fade2 = exp(-dist * .005);
+    let dis = (N.xz - v.n.xz * .3) * vec2f(.11, .06) * rp * (.35 + .65 * fade2) + (v.n.xz) * vec2f(.04, .03);
+    let suv = v.pos.xy * F.screen.zw + dis + vec2f(0., (v.wp.y - WU.p.z) * .015);
+    let spread = (.004 + .022 * (1. - fade2)) * rp * (.6 + .8 * abs(h1 - .5) * 2.);
+    var acc = vec3f(0.); var wsum = 0.;
+    for (var k = -3; k <= 3; k++) { let fk = f32(k); let wk = exp(-fk * fk * .18);
+      acc += textureSampleLevel(tRefl, sLin, clamp(suv + vec2f(fk * spread * .15, fk * spread), vec2f(.001), vec2f(.999)), 0.).rgb * wk; wsum += wk; }
+    refl = mix(acc / wsum, refl, .12 * (1. - fade2));
+  }
   // 해 반짝임
   let Ls = F.sunDir.xyz; let H = normalize(V + Ls); let nh = max(dot(N, H), 0.); let a = rough * rough + .002; let a2 = a * a; let dd = nh * nh * (a2 - 1.) + 1.;
   let sh = select(1., sunShadowW(v.wp), Ls.y > 0.); refl += F.sunColor.rgb * a2 / (PI * dd * dd) * .25 * sh * step(0., dot(N, Ls));
@@ -1525,7 +1548,7 @@ class Renderer {
         enc.copyTextureToTexture({ texture: this.fxTex }, { texture: this.hdrTex }, [w, h]); }); }
     // 번짐 → 마무리
     const pass = (view, pipe, bg, load = 'clear') => { const p = enc.beginRenderPass({ colorAttachments: [{ view, loadOp: load, storeOp: 'store', clearValue: [0, 0, 0, 1] }] }); p.setPipeline(pipe); p.setBindGroup(0, bg); p.draw(3); p.end(); };
-    d.queue.writeBuffer(this.postBuf[2], 0, new Float32Array([0, this.bloom, scene.exposure, this.time]));
+    d.queue.writeBuffer(this.postBuf[2], 0, new Float32Array([{ agx: 0, neutral: 1, aces: 2 }[scene.tonemap] ?? 0, this.bloom, scene.exposure, this.time]));
     { const g = scene.grade || {}; d.queue.writeBuffer(this.gradeBuf, 0, new Float32Array([g.temperature ?? 0, g.tint ?? 0, g.saturation ?? 1, g.contrast ?? 1, ...(g.lift || [0, 0, 0]), g.vignette ?? .22, ...(g.gain || [1, 1, 1]), g.grain ?? .015])); }
     this.bloomTex.forEach((t, i) => pass(t.createView(), this.postPipes.down, this.downBG[i]));
     { const ae = scene.autoExposure; d.queue.writeBuffer(this.expoU, 0, new Float32Array([this.frame > 1 ? dt : 0, ae.key, ae.amount, ae.on ? 1 + (ae.min ?? .04) : 0])); const c = enc.beginComputePass(); c.setPipeline(this.expoPipe); c.setBindGroup(0, this.expoBG); c.dispatchWorkgroups(1); c.end(); }
@@ -2641,7 +2664,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     b.style.cssText = 'position:fixed;left:10px;right:10px;top:50px;z-index:9;background:#3a1414;color:#ffd9cf;padding:12px;border-radius:10px;font-size:13px;line-height:1.5';
     b.textContent = '오류: ' + m + ' (' + eng.backend + ')'; const bt = document.createElement('button'); bt.textContent = '가벼운 모드로 다시 열기'; bt.style.cssText = 'display:block;margin-top:8px;font:inherit;padding:8px 12px;border-radius:8px'; bt.onclick = retry; if (eng.backend === 'webgpu') b.append(bt); };
   addEventListener('error', e => showErr(e.message)); addEventListener('unhandledrejection', e => showErr(e.reason?.message || String(e.reason)));
-  S.fog = { density: .0006, height: 80, shafts: .6 }; S.gi = false; S.grade = { temperature: .05, saturation: 1.05, contrast: 1.04, vignette: .18 }; S.moon = { color: [.55, .7, 1], intensity: .05 }; S.shadowDistance = 140; S.clouds.coverage = .35;
+  S.tonemap = 'neutral'; S.fog = { density: .0006, height: 80, shafts: .6 }; S.gi = false; S.grade = { temperature: .05, saturation: 1.05, contrast: 1.04, vignette: .18 }; S.moon = { color: [.55, .7, 1], intensity: .05 }; S.shadowDistance = 140; S.clouds.coverage = .35;
 
   // ---------- 재료 ----------
   const img = async (n, srgb = true) => new Texture(await createImageBitmap(new Blob([await fetchBytes(n)]), { colorSpaceConversion: 'none' }), { srgb });
@@ -3178,7 +3201,11 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   // ---------- 버튼 ----------
   bar.innerHTML = `<button data-t="now">지금</button><button data-t="day">낮</button><button data-t="dusk">노을</button><button data-t="night">밤</button><span style="opacity:.4">|</span><button data-w="live" class="on">실시간</button><button data-w="clear">맑음</button><button data-w="rain">비</button><button data-w="snow">눈</button><span style="opacity:.4">|</span><button id="walk">걷기</button><button id="list">가게</button><button id="where">위치</button>`;
   bar.querySelectorAll('[data-t]').forEach(b => b.onclick = () => setTime(b.dataset.t)); bar.querySelectorAll('[data-w]').forEach(b => b.onclick = () => setWx(b.dataset.w));
-  $('walk').onclick = () => eng.mode === 'walk' ? stopWalk() : startWalk(place.start, place.startYaw); $('list').onclick = () => $('poi').classList.toggle('on'); $('where').onclick = () => { stopWalk(); $('start').style.display = ''; };
+  // 걷기 ↔ 위에서 보기: 보던 자리를 이어 간다
+  const nearWalk = (x, z) => { let b = null, bd = 1e9; for (const r of place.roads) if (r.pts) for (const q of r.pts) { const d = Math.hypot(q[0] - x, q[1] - z) - (r.foot ? 3 : 0); if (d < bd && !place.blocked(q[0], q[1])) { bd = d; b = q; } }
+    if (!place.blocked(x, z)) return [x, z]; return b || place.start; };
+  $('walk').onclick = () => { if (eng.mode === 'walk') { const w = eng.walker, C = eng.controls; stopWalk(); C.target = [w.pos[0], place.hAt(w.pos[0], w.pos[2]) + 2, w.pos[2]]; C.yaw = C.t.yaw = Math.atan2(Math.cos(w.yaw), Math.sin(w.yaw)); C.t.distance = Math.min(C.t.distance, 160); return; }
+    const C = eng.controls, T = C.target, q = Math.hypot(T[0], T[2]) < 3 ? place.start : nearWalk(T[0], T[2]); startWalk(q, Math.hypot(T[0], T[2]) < 3 ? place.startYaw : Math.atan2(Math.cos(C.yaw), Math.sin(C.yaw))); }; $('list').onclick = () => $('poi').classList.toggle('on'); $('where').onclick = () => { stopWalk(); $('start').style.display = ''; };
   bar.style.display = 'none';
 
   function say(t) { msg.textContent = t; msg.classList.remove('off'); }
