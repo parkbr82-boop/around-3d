@@ -2760,6 +2760,56 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       try { const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: q }), signal: c.signal }); const s = await r.text(); if (!r.ok || s[0] !== '{') throw new Error(url + ' ' + r.status);
         const j = JSON.parse(s); if (!j.elements?.length && /error|timeout|runtime/i.test(j.remark || '')) throw new Error(j.remark); return j; } finally { clearTimeout(t); } };
     try { const j = await Promise.any(MIRRORS.map(one)); ctl.forEach(c => c.abort()); return j; } catch (e) { ctl.forEach(c => c.abort()); throw e; } }
+  // ---------- 주 자료: OpenFreeMap 벡터 타일 (오픈스트리트맵, 무료 CDN, 키 없음) ----------
+  // MVT(protobuf) 풀기 → Overpass 와 같은 모양({type, tags, geometry:[{lat,lon}]})으로 바꾼다
+  function mvt(buf) { const b = new Uint8Array(buf); let p = 0;
+    const vint = () => { let r = 0, s = 0, c; do { c = b[p++]; r += (c & 127) * 2 ** s; s += 7; } while (c & 128); return r; };
+    const skip = w => { if (w === 0) vint(); else if (w === 1) p += 8; else if (w === 2) { const l = vint(); p += l; } else if (w === 5) p += 4; };
+    const str = () => { const l = vint(), s0 = p; p += l; return new TextDecoder().decode(b.subarray(s0, s0 + l)); };
+    const val = end => { let v = null; while (p < end) { const k = vint(), f = k >> 3, w = k & 7;
+      if (f === 1) v = str(); else if (f === 2) { v = new DataView(b.buffer, b.byteOffset + p, 4).getFloat32(0, true); p += 4; } else if (f === 3) { v = new DataView(b.buffer, b.byteOffset + p, 8).getFloat64(0, true); p += 8; }
+      else if (f === 4 || f === 5) v = vint(); else if (f === 6) { const z = vint(); v = (z >>> 1) ^ -(z & 1); } else if (f === 7) v = !!vint(); else skip(w); } return v; };
+    const packed = () => { const l = vint(), e = p + l, a = []; while (p < e) a.push(vint()); return a; };
+    const layers = {};
+    while (p < b.length) { const k = vint(); if (k >> 3 !== 3) { skip(k & 7); continue; } const L = vint(), end = p + L, keys = [], vals = [], feats = []; let name = '', ext = 4096;
+      while (p < end) { const k2 = vint(), f = k2 >> 3;
+        if (f === 1) name = str(); else if (f === 3) keys.push(str()); else if (f === 4) { const l = vint(); vals.push(val(p + l)); } else if (f === 5) ext = vint();
+        else if (f === 2) { const l = vint(), fe = p + l, ft = { type: 0, tags: [], geom: [] }; while (p < fe) { const k3 = vint(), g = k3 >> 3; if (g === 2) ft.tags = packed(); else if (g === 3) ft.type = vint(); else if (g === 4) ft.geom = packed(); else skip(k3 & 7); } feats.push(ft); }
+        else skip(k2 & 7); }
+      layers[name] = { ext, feats: feats.map(ft => { const t = {}; for (let i = 0; i < ft.tags.length; i += 2) t[keys[ft.tags[i]]] = vals[ft.tags[i + 1]];
+        const rings = []; let x = 0, y = 0, cur = null, i = 0; const g = ft.geom;
+        while (i < g.length) { const c = g[i++], id = c & 7, n = c >> 3; if (id === 7) { if (cur) cur.push(cur[0]); continue; }
+          for (let k = 0; k < n; k++) { x += (g[i] >>> 1) ^ -(g[i] & 1); y += (g[i + 1] >>> 1) ^ -(g[i + 1] & 1); i += 2; if (id === 1) { cur = [[x, y]]; rings.push(cur); } else cur.push([x, y]); } }
+        return { type: ft.type, t, rings }; }) }; }
+    return layers; }
+  async function vectorTiles(lat, lon) {
+    const tj = await (await fetch('https://tiles.openfreemap.org/planet', { signal: AbortSignal.timeout(15000) })).json(), url = tj.tiles[0], z = 14, n = 2 ** z;
+    const kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110540, tx = lo => (lo + 180) / 360 * n, ty = la => (1 - Math.log(Math.tan(la * Math.PI / 180) + 1 / Math.cos(la * Math.PI / 180)) / Math.PI) / 2 * n;
+    const x0 = Math.floor(tx(lon - R2 / kx)), x1 = Math.floor(tx(lon + R2 / kx)), y0 = Math.floor(ty(lat + R2 / ky)), y1 = Math.floor(ty(lat - R2 / ky)), jobs = [];
+    for (let X = x0; X <= x1; X++) for (let Y = y0; Y <= y1; Y++) jobs.push((async () => { const r = await fetch(url.replace('{z}', z).replace('{x}', X).replace('{y}', Y), { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error('타일 ' + r.status); return [X, Y, mvt(await r.arrayBuffer())]; })());
+    const tiles = await Promise.all(jobs), E = [], seen = new Set();
+    const ll = (X, Y, ext, q) => { const fx = X + q[0] / ext, fy = Y + q[1] / ext, lo = fx / n * 360 - 180, la = Math.atan(Math.sinh(Math.PI * (1 - 2 * fy / n))) * 180 / Math.PI; return { lat: la, lon: lo }; };
+    const near = (g, r) => g.some(q => Math.hypot((q.lon - lon) * kx, (q.lat - lat) * ky) < r);
+    const area = r => { let a = 0; for (let i = 0; i + 1 < r.length; i++) a += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]; return a; };
+    const poly = (L, X, Y, f, tags, rad) => { let cur = null; const outs = []; for (const r of f.rings) { if (r.length < 4) continue; const g = r.map(q => ll(X, Y, L.ext, q)); if (area(r) > 0) { cur = { outer: g, inner: [] }; outs.push(cur); } else if (cur) cur.inner.push(g); }
+      for (const o of outs) { if (!near(o.outer, rad)) continue; if (o.inner.length) E.push({ type: 'relation', tags, members: [{ role: 'outer', geometry: o.outer }, ...o.inner.map(g => ({ role: 'inner', geometry: g }))] }); else E.push({ type: 'way', tags, geometry: o.outer }); } };
+    const HW = { motorway: 'motorway', trunk: 'trunk', primary: 'primary', secondary: 'secondary', tertiary: 'tertiary', minor: 'residential', service: 'service', track: 'track', path: 'footway', raceway: 'service', busway: 'service' };
+    const FOOD = /restaurant|cafe|fast_food|bar|beer|pub|ice_cream|bakery|food_court/;
+    for (const [X, Y, T] of tiles) {
+      const B = T.building; if (B) for (const f of B.feats) { const h = +f.t.render_height || 0, mh = +f.t.render_min_height || 0, tags = { building: 'yes' }; if (h > 5.5) tags.height = String(h - 0); if (mh > 0) tags.min_height = String(mh); poly(B, X, Y, f, tags, R); }
+      const Tr = T.transportation; if (Tr) for (const f of Tr.feats) { if (f.type !== 2) continue; const hw = HW[f.t.class]; if (!hw) continue; const tags = { highway: f.t.class === 'path' ? (f.t.subclass || 'footway') : hw };
+        if (f.t.brunnel === 'bridge') tags.bridge = 'yes'; if (f.t.brunnel === 'tunnel') tags.tunnel = 'yes'; if (f.t.oneway === 1) tags.oneway = 'yes';
+        for (const r of f.rings) { const g = r.map(q => ll(X, Y, Tr.ext, q)); if (g.length > 1 && near(g, R + 50)) E.push({ type: 'way', tags, geometry: g }); } }
+      const W = T.water; if (W) for (const f of W.feats) if (f.type === 3) poly(W, X, Y, f, { natural: 'water' }, R2 + 300);
+      const LC = T.landcover; if (LC) for (const f of LC.feats) { if (f.type !== 3) continue; const c = f.t.class, tags = c === 'wood' || c === 'forest' ? { natural: 'wood' } : c === 'sand' ? { natural: 'sand' } : c === 'grass' || c === 'farmland' ? { landuse: 'grass' } : null; if (tags) poly(LC, X, Y, f, tags, R2); }
+      const PK = T.park; if (PK) for (const f of PK.feats) if (f.type === 3) poly(PK, X, Y, f, { leisure: 'park' }, R2);
+      const LU = T.landuse; if (LU) for (const f of LU.feats) { if (f.type !== 3) continue; const c = f.t.class, tags = c === 'cemetery' ? { landuse: 'cemetery' } : c === 'pitch' || c === 'playground' ? { leisure: c } : c === 'school' ? { amenity: 'school' } : null; if (tags) poly(LU, X, Y, f, tags, R); }
+      const PO = T.poi; if (PO) for (const f of PO.feats) { if (f.type !== 1) continue; const name = f.t['name:ko'] || f.t.name; if (!name) continue; const q = ll(X, Y, PO.ext, f.rings[0][0]); if (!near([q], R)) continue;
+        const key = name + q.lat.toFixed(4) + q.lon.toFixed(4); if (seen.has(key)) continue; seen.add(key); const sc = f.t.subclass || f.t.class || '';
+        const tags = FOOD.test(sc) || FOOD.test(f.t.class) ? { amenity: /bar|beer|pub/.test(sc) ? 'bar' : /cafe|bakery|ice_cream/.test(sc) ? 'cafe' : /fast_food/.test(sc) ? 'fast_food' : 'restaurant', name } : f.t.class === 'shop' || /grocery|clothing_store|convenience|supermarket|shop/.test(f.t.class) ? { shop: sc || 'yes', name } : null;
+        if (tags) E.push({ type: 'node', lat: q.lat, lon: q.lon, tags }); } }
+    return { elements: E }; }
+
   async function overpass(lat, lon) {
     const t0 = Date.now(), tick = setInterval(() => say(`${stage} (${Math.round((Date.now() - t0) / 1000)}초)`), 1000); let stage = '주변 지도 자료를 받는 중…';
     const A = r => `(around:${r},${lat},${lon})`;
@@ -3027,7 +3077,8 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
 
   function say(t) { msg.textContent = t; msg.classList.remove('off'); }
   async function open(lat, lon, osm) { $('start').style.display = 'none'; err('');
-    try { if (!osm) { say('주변 지도 자료를 받는 중…'); osm = await overpass(+(Math.round(lat / .001) * .001).toFixed(3), +(Math.round(lon / .001) * .001).toFixed(3)); }
+    try { if (!osm) { say('주변 지도 자료를 받는 중…'); const rl = +(Math.round(lat / .001) * .001).toFixed(3), ro = +(Math.round(lon / .001) * .001).toFixed(3);
+        try { osm = await vectorTiles(lat, lon); if (osm.elements.length < 5) throw new Error('타일 자료 없음'); } catch (e) { console.warn('벡터 타일 실패, Overpass 로', e); osm = await overpass(rl, ro); } }
       await build(lat, lon, osm); msg.classList.add('off'); bar.style.display = ''; }
     catch (e) { console.error(e); msg.classList.add('off'); $('start').style.display = ''; err(e.message || String(e)); } }
   const BAKED = globalThis.BAKED_PLACE || null;
