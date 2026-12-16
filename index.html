@@ -2636,13 +2636,14 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   #poi{position:fixed;right:10px;top:max(10px,env(safe-area-inset-top));width:min(300px,70vw);max-height:60vh;overflow:auto;background:rgba(10,18,30,.82);border-radius:12px;padding:6px;display:none;z-index:3}
   #poi.on{display:block} #poi button{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;font:inherit;font-size:14px;color:#fff;background:none;border:0;border-bottom:1px solid rgba(255,255,255,.08);padding:10px 8px;cursor:pointer}
   #poi button span:last-child{color:#9fb0c6;white-space:nowrap} #poi i{font-style:normal;margin-right:6px}
-  #here{position:fixed;left:50%;top:max(12px,env(safe-area-inset-top));transform:translateX(-50%);display:none;z-index:4;font:inherit;font-size:15px;font-weight:700;color:#1a1208;background:#ffa45c;border:0;border-radius:20px;padding:10px 16px;box-shadow:0 3px 10px rgba(0,0,0,.4);cursor:pointer}
-  #pad{position:fixed;right:12px;display:grid;grid-template-columns:repeat(3,46px);grid-template-rows:repeat(2,46px);gap:5px;z-index:2;touch-action:none;user-select:none} #pad button{font-size:18px;color:#fff;background:rgba(10,18,30,.66);border:1px solid rgba(255,255,255,.22);border-radius:12px;cursor:pointer;touch-action:none} #pad button.on{background:#ffa45c;color:#1a1208}
+  #here{position:fixed;left:50%;top:calc(max(12px,env(safe-area-inset-top)) + 46px);transform:translateX(-50%);display:none;z-index:4;font:inherit;font-size:15px;font-weight:700;color:#1a1208;background:#ffa45c;border:0;border-radius:20px;padding:10px 16px;box-shadow:0 3px 10px rgba(0,0,0,.4);cursor:pointer}
   #cats{position:fixed;left:50%;transform:translateX(-50%);display:flex;gap:6px;overflow-x:auto;max-width:calc(100vw - 16px);padding:4px;z-index:2;scrollbar-width:none} #cats::-webkit-scrollbar{display:none}
-  #cats button{flex:none;font:inherit;font-size:13px;color:#fff;background:rgba(10,18,30,.72);border:1px solid rgba(255,255,255,.2);border-radius:16px;padding:6px 10px;cursor:pointer;white-space:nowrap} #cats button.on{background:#ffa45c;color:#1a1208;border-color:#ffa45c;font-weight:700}
+  #cats button{flex:none;font:inherit;font-size:12px;color:#fff;background:rgba(10,18,30,.66);border:1px solid rgba(255,255,255,.16);border-radius:15px;padding:5px 9px;backdrop-filter:blur(6px);cursor:pointer;white-space:nowrap} #cats button.on{background:#ffa45c;color:#1a1208;border-color:#ffa45c;font-weight:700}
   #credit{position:fixed;right:8px;bottom:2px;font-size:10px;color:rgba(255,255,255,.55);pointer-events:none;z-index:2}
   #lbl{position:fixed;inset:0;pointer-events:none;z-index:1;overflow:hidden} #lbl b{position:absolute;left:0;top:0;display:none;pointer-events:auto;cursor:pointer;white-space:nowrap;font:600 13px/1 system-ui,'Malgun Gothic',sans-serif;color:#fff;background:rgba(12,18,28,.86);border:1px solid rgba(255,255,255,.18);border-radius:11px;padding:5px 9px 5px 7px;box-shadow:0 2px 6px rgba(0,0,0,.4)} #lbl b i{font-style:normal;margin-right:4px} #lbl b:after{content:'';position:absolute;left:50%;bottom:-5px;margin-left:-4px;border:4px solid transparent;border-top-color:rgba(12,18,28,.86);border-bottom:0}
-  #info{max-width:60vw} #wx{position:fixed;left:12px;top:calc(max(12px,env(safe-area-inset-top)) + 30px);max-width:min(560px,calc(100vw - 24px));padding:6px 10px;border-radius:8px;background:rgba(10,18,30,.55);font-size:12px;line-height:1.45;pointer-events:none;z-index:2} #wx:empty{display:none}
+  #info{display:none} #wx{position:fixed;left:12px;top:max(12px,env(safe-area-inset-top));max-width:min(520px,calc(100vw - 24px));padding:7px 12px;border-radius:18px;background:rgba(10,18,30,.6);font-size:12px;line-height:1.45;z-index:2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;backdrop-filter:blur(6px)} #wx.full{white-space:normal;border-radius:12px} #wx:empty{display:none}
+  #bar{gap:6px!important;padding:6px!important;border-radius:18px!important;background:rgba(10,18,30,.7)!important;backdrop-filter:blur(8px);flex-wrap:nowrap!important} #bar button{display:flex;flex-direction:column;align-items:center;gap:1px;min-width:58px;padding:5px 8px!important;border:0!important;background:transparent!important;border-radius:12px!important;font-size:11px!important;color:#cfd8e6!important} #bar button b{font-size:19px;line-height:1.1;font-weight:400} #bar button.on{background:rgba(255,164,92,.22)!important;color:#ffb57a!important}
+  #joy{position:fixed;left:16px;width:118px;height:118px;border-radius:50%;background:rgba(10,18,30,.35);border:1.5px solid rgba(255,255,255,.28);z-index:2;touch-action:none;user-select:none;backdrop-filter:blur(4px)} #joy i{position:absolute;left:50%;top:50%;width:50px;height:50px;margin:-25px 0 0 -25px;border-radius:50%;background:rgba(255,255,255,.85);box-shadow:0 2px 8px rgba(0,0,0,.4);pointer-events:none}
   </style>`);
   document.body.insertAdjacentHTML('beforeend', `<div id="start"><div class="box">
     <h1>내 주변 3D</h1><p>지금 있는 곳 주변 수백 m의 건물·길·물·가게를 오픈스트리트맵 자료로 바로 3D로 만듭니다.</p>
@@ -2651,7 +2652,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     <div class="row"><input id="ll" placeholder="위도, 경도 (예: 37.5665, 126.9780)" inputmode="decimal"><button id="llgo">열기</button></div>
     <div id="err"></div>
     <small>위치는 이 화면 안에서만 쓰고 저장하지 않습니다. 지도 자료를 받으려고 약 100m 단위로 뭉갠 좌표만 지도 서버(오픈스트리트맵 Overpass·지형 타일)에 보냅니다.</small>
-  </div></div><div id="poi"></div><div id="wx"></div><div id="lbl"></div><div id="cats"></div><div id="pad"><button data-d="u" style="grid-area:1/2">▲</button><button data-d="l" style="grid-area:2/1">◀</button><button data-d="d" style="grid-area:2/2">▼</button><button data-d="r" style="grid-area:2/3">▶</button></div><button id="here">📍 여기로 새로 만들기</button><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles · 국내 건물 브이월드(국토교통부) · 날씨 Open-Meteo</div>`);
+  </div></div><div id="poi"></div><div id="wx"></div><div id="lbl"></div><div id="cats"></div><div id="joy"><i></i></div><button id="here">📍 여기로 새로 만들기</button><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles · 국내 건물 브이월드(국토교통부) · 날씨 Open-Meteo</div>`);
   const err = t => { $('err').textContent = t; };
 
   // ---------- 엔진 ----------
@@ -3165,8 +3166,8 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
 
   // ---------- 가게 목록 ----------
   function poiList() { const box = $('poi'), L = place.list.map((p, i) => [p, i]).filter(([p]) => !catSel || catSel === 'off' || p.cat[2] === catSel);
-    box.innerHTML = L.length ? L.slice(0, 120).map(([p, i]) => `<button data-i="${i}"><span><i></i></span><span>${Math.round(p.d)}m</span></button>`).join('') : '<p style="padding:10px;margin:0">이 업종 가게 자료가 없어요.</p>';
-    box.querySelectorAll('button').forEach(b => { const p = place.list[+b.dataset.i]; b.querySelector('i').textContent = p.cat[1]; b.firstChild.append(`${p.t.name} · ${p.cat[0]}`); b.onclick = () => goTo(p); });
+    box.innerHTML = `<p style="margin:4px 8px 6px;font-size:11px;color:#8fa0b8">${info.textContent}</p>` + (L.length ? L.slice(0, 120).map(([p, i]) => `<button data-i="${i}"><span><i></i></span><span>${Math.round(p.d)}m</span></button>`).join('') : '<p style="padding:10px;margin:0">이 업종 가게 자료가 없어요.</p>');
+    box.querySelectorAll('button[data-i]').forEach(b => { const p = place.list[+b.dataset.i]; b.querySelector('i').textContent = p.cat[1]; b.firstChild.append(`${p.t.name} · ${p.cat[0]}`); b.onclick = () => goTo(p); });
     // 업종 버튼: 있는 업종만, 많은 순
     const cnt = {}; for (const p of place.list) cnt[p.cat[2]] = (cnt[p.cat[2]] || 0) + 1; const cb = $('cats');
     cb.innerHTML = `<button data-c="" class="${catSel ? '' : 'on'}">전체 ${place.list.length}</button>` + Object.values(CATS).filter(c => cnt[c[2]]).sort((a, b) => cnt[b[2]] - cnt[a[2]]).map(c => `<button data-c="${c[2]}" class="${catSel === c[2] ? 'on' : ''}">${c[1]} ${c[0]} ${cnt[c[2]]}</button>`).join('');
@@ -3176,7 +3177,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     const q = best || [p.x + 6, p.z]; startWalk(q, Math.atan2(-(p.x - q[0]), -(p.z - q[1]))); $('poi').classList.remove('on'); }
 
   // ---------- 걷기 ----------
-  function startWalk(pos, yaw) { const y = place.groundAt(pos[0], pos[1], 1e4); const w = eng.walk(true, { position: [pos[0], y, pos[1]], yaw: yaw ?? 0, speed: 4, run: 10 }); w.speed = 4; w.run = 10;
+  function startWalk(pos, yaw) { const y = place.groundAt(pos[0], pos[1], 1e4); const w = eng.walk(true, { position: [pos[0], y, pos[1]], yaw: yaw ?? 0, speed: 4, run: 8 }); w.speed = 4; w.run = 8;
     w.pos = [pos[0], y, pos[1]]; if (yaw != null) w.yaw = yaw; w.pitch = .05; w.filter = () => false; w.ground = (x, z, fromY) => place.blocked(x, z) ? null : place.groundAt(x, z, fromY);
     if (!PHONE && eng.backend === 'webgpu') S.gi = { intensity: 1, bounce: .8 }; $('walk').classList.add('on'); }
   function stopWalk() { S.gi = false; eng.walk(false); $('walk').classList.remove('on'); }
@@ -3188,7 +3189,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     const cand = place.list.map(p => ({ p, d: Math.hypot(p.x - tg[0], p.z - tg[2]), dc: Math.hypot(p.x - c.position[0], p.z - c.position[2]) })).sort((a, b) => a.d - b.d);
     if (!walk) { const T = eng.controls.target, r = Math.hypot(T[0], T[2]), lim = R2 * 1.6; if (r > lim) { T[0] *= lim / r; T[2] *= lim / r; }
       const gy = place.hAt(Math.max(-R2, Math.min(R2, T[0])), Math.max(-R2, Math.min(R2, T[2]))) + 2; T[1] += (gy - T[1]) * .15; $('here').style.display = r > R * .65 ? 'block' : 'none'; } else $('here').style.display = 'none';
-    const cb = $('cats'), bb = bar.offsetHeight + 24 + 'px'; const pb = bar.offsetHeight + cb.offsetHeight + 36 + 'px'; if ($('pad').style.bottom !== pb) $('pad').style.bottom = pb; $('pad').style.display = bar.style.display; if (cb.style.bottom !== bb) cb.style.bottom = bb; cb.style.display = bar.style.display;
+    const cb = $('cats'), bb = bar.offsetHeight + 24 + 'px'; const pb = bar.offsetHeight + cb.offsetHeight + 40 + 'px'; if ($('joy').style.bottom !== pb) $('joy').style.bottom = pb; $('joy').style.display = bar.style.display; if (cb.style.bottom !== bb) cb.style.bottom = bb; cb.style.display = bar.style.display;
     let n = 0; for (const { p, dc } of cand) { const el = p.el; if (!el) continue; let show = n < max && dc < far && (!catSel || p.cat[2] === catSel);
       if (show) { const y = p.node.position[1], v = [p.x, y, p.z], cw = vp[3] * v[0] + vp[7] * v[1] + vp[11] * v[2] + vp[15];
         if (cw < .5) show = false; else { const sx = (vp[0] * v[0] + vp[4] * v[1] + vp[8] * v[2] + vp[12]) / cw, sy = (vp[1] * v[0] + vp[5] * v[1] + vp[9] * v[2] + vp[13]) / cw, px = (sx * .5 + .5) * W, py = (.5 - sy * .5) * H;
@@ -3199,8 +3200,12 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       el.style.display = show ? 'block' : 'none'; } });
 
   // ---------- 버튼 ----------
-  bar.innerHTML = `<button data-t="now">지금</button><button data-t="day">낮</button><button data-t="dusk">노을</button><button data-t="night">밤</button><span style="opacity:.4">|</span><button data-w="live" class="on">실시간</button><button data-w="clear">맑음</button><button data-w="rain">비</button><button data-w="snow">눈</button><span style="opacity:.4">|</span><button id="walk">걷기</button><button id="list">가게</button><button id="where">위치</button>`;
-  bar.querySelectorAll('[data-t]').forEach(b => b.onclick = () => setTime(b.dataset.t)); bar.querySelectorAll('[data-w]').forEach(b => b.onclick = () => setWx(b.dataset.w));
+  const TM = [['now', '🕒', '지금'], ['day', '☀️', '낮'], ['dusk', '🌇', '노을'], ['night', '🌙', '밤']], WM = [['live', '🛰️', '실시간'], ['clear', '🌤️', '맑음'], ['rain', '🌧️', '비'], ['snow', '❄️', '눈']];
+  bar.innerHTML = `<button id="tbtn"></button><button id="wbtn"></button><button id="walk"><b>🚶</b>걷기</button><button id="list"><b>📋</b>목록</button><button id="where"><b>📍</b>위치</button>`;
+  const updBar = () => { const t = TM.find(x => x[0] === timeMode) || TM[0], w = WM.find(x => x[0] === wx) || WM[0]; $('tbtn').innerHTML = `<b>${t[1]}</b>${t[2]}`; $('wbtn').innerHTML = `<b>${w[1]}</b>${w[2]}`; };
+  $('tbtn').onclick = () => { const i = TM.findIndex(x => x[0] === timeMode); setTime(TM[(i + 1) % TM.length][0]); updBar(); };
+  $('wbtn').onclick = () => { const i = WM.findIndex(x => x[0] === wx); setWx(WM[(i + 1) % WM.length][0]); updBar(); }; updBar();
+  $('wx').onclick = () => $('wx').classList.toggle('full');
   // 걷기 ↔ 위에서 보기: 보던 자리를 이어 간다
   const nearWalk = (x, z) => { let b = null, bd = 1e9; for (const r of place.roads) if (r.pts) for (const q of r.pts) { const d = Math.hypot(q[0] - x, q[1] - z) - (r.foot ? 3 : 0); if (d < bd && !place.blocked(q[0], q[1])) { bd = d; b = q; } }
     if (!place.blocked(x, z)) return [x, z]; return b || place.start; };
@@ -3226,16 +3231,18 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   $('go').onclick = search; $('q').onkeydown = e => { if (e.key === 'Enter') search(); };
   $('llgo').onclick = () => { const m = $('ll').value.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/); if (!m) return err('예: 37.5665, 126.9780'); open(+m[1], +m[2]); };
   $('here').onclick = () => { if (!place) return; const T = eng.controls.target, kx = 111320 * Math.cos(place.lat * Math.PI / 180); $('here').style.display = 'none'; open(place.lat - T[2] / 110540, place.lon + T[0] / kx); };
-  // 방향키: 화면 버튼(누르고 있는 동안) + 키보드. 위에서 볼 때는 땅을 옮기고, 걸을 때는 ▲▼ 앞뒤 ◀▶ 돌기
-  const held = new Set(), kb = new Set(); let padStick = false;
-  $('pad').querySelectorAll('button').forEach(b => { const d = b.dataset.d, on = e => { e.preventDefault(); held.add(d); b.classList.add('on'); }, off = () => { held.delete(d); b.classList.remove('on'); };
-    b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); b.addEventListener('pointercancel', off); b.addEventListener('contextmenu', e => e.preventDefault()); });
+  // 조이스틱(왼쪽 아래) + 키보드 방향키·WASD. 위에서 볼 때는 땅을 옮기고, 걸을 때는 위아래=앞뒤, 좌우=돌기
+  const joy = [0, 0], kb = new Set(); let jid = null, padStick = false;
+  { const J = $('joy'), K = J.firstChild, set = e => { const r = J.getBoundingClientRect(), R0 = r.width / 2, dx = e.clientX - r.left - R0, dy = e.clientY - r.top - R0, l = Math.hypot(dx, dy), m = Math.min(1, l / (R0 * .8)), k = l ? m / l : 0;
+      joy[0] = dx * k; joy[1] = dy * k; K.style.transform = `translate(${joy[0] * R0 * .8}px,${joy[1] * R0 * .8}px)`; };
+    J.addEventListener('pointerdown', e => { e.preventDefault(); jid = e.pointerId; try { J.setPointerCapture(jid); } catch { } set(e); });
+    J.addEventListener('pointermove', e => { if (e.pointerId === jid) set(e); });
+    const end = e => { if (e.pointerId !== jid) return; jid = null; joy[0] = joy[1] = 0; K.style.transform = ''; }; J.addEventListener('pointerup', end); J.addEventListener('pointercancel', end); J.addEventListener('contextmenu', e => e.preventDefault()); }
   const KD = { ArrowUp: 'u', KeyW: 'u', ArrowDown: 'd', KeyS: 'd', ArrowLeft: 'l', KeyA: 'l', ArrowRight: 'r', KeyD: 'r' };
   addEventListener('keydown', e => { if (KD[e.code] && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { kb.add(KD[e.code]); if (eng.mode !== 'walk') e.preventDefault(); } }); addEventListener('keyup', e => kb.delete(KD[e.code])); addEventListener('blur', () => kb.clear());
-  eng.onUpdate(dt => { if (!place) return; const has = d => held.has(d), any = held.size || (eng.mode !== 'walk' && kb.size); if (!any) { if (padStick && eng.walker) { eng.walker.stick[1] = 0; padStick = false; } return; }
-    if (eng.mode === 'walk') { const w = eng.walker; if (!w) return; const f = (has('u') ? 1 : 0) - (has('d') ? 1 : 0), t = (has('l') ? 1 : 0) - (has('r') ? 1 : 0); w.yaw += t * 1.8 * dt;
-      w.stick[1] = -f; padStick = true; return; }
-    const C = eng.controls, k = (x => held.has(x) || kb.has(x)), v = Math.max(20, C.distance * .7) * dt, cy = Math.cos(C.yaw), sy = Math.sin(C.yaw), f = (k('u') ? 1 : 0) - (k('d') ? 1 : 0), r = (k('r') ? 1 : 0) - (k('l') ? 1 : 0);
+  eng.onUpdate(dt => { if (!place) return; const walk = eng.mode === 'walk', jx = joy[0], jy = joy[1], kf = walk ? 0 : (kb.has('u') ? 1 : 0) - (kb.has('d') ? 1 : 0), kr = walk ? 0 : (kb.has('r') ? 1 : 0) - (kb.has('l') ? 1 : 0);
+    if (walk) { const w = eng.walker; if (!w) return; if (jx || jy) { w.yaw -= jx * 2 * dt; w.stick[1] = jy * (Math.hypot(jx, jy) > .97 ? 1.4 : 1); padStick = true; } else if (padStick) { w.stick[1] = 0; padStick = false; } return; }
+    const f = -jy + kf, r = jx + kr; if (!f && !r) return; const C = eng.controls, v = Math.max(20, C.distance * .8) * dt, cy = Math.cos(C.yaw), sy = Math.sin(C.yaw);
     C.target[0] += (-cy * f + sy * r) * v; C.target[2] += (-sy * f - cy * r) * v; });
   globalThis.DEMO = { eng, open, setTime, setWx, startWalk, get place() { return place; } };
   eng.start();
