@@ -2600,9 +2600,11 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   #err{color:#ffb4a0;font-size:14px;min-height:1em}
   #poi{position:fixed;right:10px;top:max(10px,env(safe-area-inset-top));width:min(300px,70vw);max-height:60vh;overflow:auto;background:rgba(10,18,30,.82);border-radius:12px;padding:6px;display:none;z-index:3}
   #poi.on{display:block} #poi button{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;font:inherit;font-size:14px;color:#fff;background:none;border:0;border-bottom:1px solid rgba(255,255,255,.08);padding:10px 8px;cursor:pointer}
-  #poi button span:last-child{color:#9fb0c6;white-space:nowrap} #poi i{font-style:normal;display:inline-block;width:9px;height:9px;border-radius:5px;margin-right:6px}
+  #poi button span:last-child{color:#9fb0c6;white-space:nowrap} #poi i{font-style:normal;margin-right:6px}
+  #cats{position:fixed;left:50%;transform:translateX(-50%);display:flex;gap:6px;overflow-x:auto;max-width:calc(100vw - 16px);padding:4px;z-index:2;scrollbar-width:none} #cats::-webkit-scrollbar{display:none}
+  #cats button{flex:none;font:inherit;font-size:13px;color:#fff;background:rgba(10,18,30,.72);border:1px solid rgba(255,255,255,.2);border-radius:16px;padding:6px 10px;cursor:pointer;white-space:nowrap} #cats button.on{background:#ffa45c;color:#1a1208;border-color:#ffa45c;font-weight:700}
   #credit{position:fixed;right:8px;bottom:2px;font-size:10px;color:rgba(255,255,255,.55);pointer-events:none;z-index:2}
-  #lbl{position:fixed;inset:0;pointer-events:none;z-index:1;overflow:hidden} #lbl b{position:absolute;left:0;top:0;display:none;pointer-events:auto;cursor:pointer;white-space:nowrap;font:600 13px/1 system-ui,'Malgun Gothic',sans-serif;color:#fff;background:rgba(12,18,28,.86);border:1px solid rgba(255,255,255,.18);border-radius:11px;padding:5px 9px 5px 7px;box-shadow:0 2px 6px rgba(0,0,0,.4)} #lbl b i{display:inline-block;width:8px;height:8px;border-radius:4px;margin-right:5px;vertical-align:1px} #lbl b:after{content:'';position:absolute;left:50%;bottom:-5px;margin-left:-4px;border:4px solid transparent;border-top-color:rgba(12,18,28,.86);border-bottom:0}
+  #lbl{position:fixed;inset:0;pointer-events:none;z-index:1;overflow:hidden} #lbl b{position:absolute;left:0;top:0;display:none;pointer-events:auto;cursor:pointer;white-space:nowrap;font:600 13px/1 system-ui,'Malgun Gothic',sans-serif;color:#fff;background:rgba(12,18,28,.86);border:1px solid rgba(255,255,255,.18);border-radius:11px;padding:5px 9px 5px 7px;box-shadow:0 2px 6px rgba(0,0,0,.4)} #lbl b i{font-style:normal;margin-right:4px} #lbl b:after{content:'';position:absolute;left:50%;bottom:-5px;margin-left:-4px;border:4px solid transparent;border-top-color:rgba(12,18,28,.86);border-bottom:0}
   #info{max-width:60vw} #wx{position:fixed;left:12px;top:calc(max(12px,env(safe-area-inset-top)) + 30px);max-width:min(560px,calc(100vw - 24px));padding:6px 10px;border-radius:8px;background:rgba(10,18,30,.55);font-size:12px;line-height:1.45;pointer-events:none;z-index:2} #wx:empty{display:none}
   </style>`);
   document.body.insertAdjacentHTML('beforeend', `<div id="start"><div class="box">
@@ -2612,7 +2614,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     <div class="row"><input id="ll" placeholder="위도, 경도 (예: 37.5665, 126.9780)" inputmode="decimal"><button id="llgo">열기</button></div>
     <div id="err"></div>
     <small>위치는 이 화면 안에서만 쓰고 저장하지 않습니다. 지도 자료를 받으려고 약 100m 단위로 뭉갠 좌표만 지도 서버(오픈스트리트맵 Overpass·지형 타일)에 보냅니다.</small>
-  </div></div><div id="poi"></div><div id="wx"></div><div id="lbl"></div><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles · 국내 건물 브이월드(국토교통부) · 날씨 Open-Meteo</div>`);
+  </div></div><div id="poi"></div><div id="wx"></div><div id="lbl"></div><div id="cats"></div><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles · 국내 건물 브이월드(국토교통부) · 날씨 Open-Meteo</div>`);
   const err = t => { $('err').textContent = t; };
 
   // ---------- 엔진 ----------
@@ -2630,6 +2632,8 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   // ---------- 재료 ----------
   const img = async (n, srgb = true) => new Texture(await createImageBitmap(new Blob([await fetchBytes(n)]), { colorSpaceConversion: 'none' }), { srgb });
   const [floorT, floorN, plasT, plasN] = await Promise.all([img('floor.jpg'), img('floor_n.jpg', false), img('plaster.jpg'), img('plaster_n.jpg', false)]);
+  const CATS = { food: ['식당', '🍜', 'food'], fast: ['패스트푸드', '🍔', 'fast'], cafe: ['카페', '☕', 'cafe'], bakery: ['빵집', '🥐', 'bakery'], bar: ['술집', '🍺', 'bar'], conv: ['편의점', '🏪', 'conv'], clothes: ['옷가게', '👕', 'clothes'], beauty: ['미용', '💇', 'beauty'], shop: ['가게', '🛍️', 'shop'] };
+  let catSel = null; // 고른 업종(없으면 전체)
   let seed = 11; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, pick = a => a[Math.floor(rnd() * a.length)];
   const cv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
   const tex = (c, srgb = true) => new Texture(c, { srgb });
@@ -2824,7 +2828,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       const LU = T.landuse; if (LU) for (const f of LU.feats) { if (f.type !== 3) continue; const c = f.t.class, tags = c === 'cemetery' ? { landuse: 'cemetery' } : c === 'pitch' || c === 'playground' ? { leisure: c } : c === 'school' ? { amenity: 'school' } : null; if (tags) poly(LU, X, Y, f, tags, R); }
       const PO = T.poi; if (PO) for (const f of PO.feats) { if (f.type !== 1) continue; const name = f.t['name:ko'] || f.t.name; if (!name) continue; const q = ll(X, Y, PO.ext, f.rings[0][0]); if (!near([q], R)) continue;
         const key = name + q.lat.toFixed(4) + q.lon.toFixed(4); if (seen.has(key)) continue; seen.add(key); const sc = f.t.subclass || f.t.class || '';
-        const tags = FOOD.test(sc) || FOOD.test(f.t.class) ? { amenity: /bar|beer|pub/.test(sc) ? 'bar' : /cafe|bakery|ice_cream/.test(sc) ? 'cafe' : /fast_food/.test(sc) ? 'fast_food' : 'restaurant', name } : f.t.class === 'shop' || /grocery|clothing_store|convenience|supermarket|shop/.test(f.t.class) ? { shop: sc || 'yes', name } : null;
+        const tags = FOOD.test(sc) || FOOD.test(f.t.class) ? { amenity: /bar|beer|pub/.test(sc) ? 'bar' : /bakery/.test(sc) ? 'bakery' : /cafe|ice_cream/.test(sc) ? 'cafe' : /fast_food/.test(sc) ? 'fast_food' : 'restaurant', name } : f.t.class === 'shop' || /grocery|clothing_store|convenience|supermarket|shop/.test(f.t.class) ? { shop: sc || 'yes', name } : null;
         if (tags) E.push({ type: 'node', lat: q.lat, lon: q.lon, tags }); } }
     return { elements: E }; }
 
@@ -2996,8 +3000,9 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
       quad(g, [Math.cos(a1) * .7, y + 3.4, Math.sin(a1) * .7], [Math.cos(a0) * .7, y + 3.4, Math.sin(a0) * .7], [0, y + 3.6, 0], [0, y + 3.6, 0], [0, 0], [1, 0], [1, 1], [0, 1]); } finish(me); world.add(me); }
 
     // 가게 이름판: 이름이 있는 곳. 글자판 한 장(아틀라스)에 모아 그린다
-    const CAT = p => { const a = p.t.amenity || '', s = p.t.shop || ''; return /restaurant|fast_food|food_court/.test(a) ? ['음식', '#ff7a3d'] : /cafe|ice_cream/.test(a) ? ['카페', '#b9824b'] : /bar|pub|biergarten/.test(a) ? ['술집', '#b04ad6'] :
-      /convenience|supermarket/.test(s) ? ['편의점', '#2fa36b'] : s ? ['가게', '#3f86e0'] : ['기타', '#888']; };
+    const CAT = p => { const a = p.t.amenity || '', s = p.t.shop || '';
+      return /bakery|pastry|confectionery/.test(a + s) ? CATS.bakery : /fast_food/.test(a) ? CATS.fast : /restaurant|food_court/.test(a) ? CATS.food : /cafe|ice_cream|coffee|tea/.test(a + s) ? CATS.cafe : /bar|pub|biergarten/.test(a) ? CATS.bar :
+        /convenience|supermarket|grocery/.test(s) ? CATS.conv : /clothes|shoes|fashion|boutique|bag/.test(s) ? CATS.clothes : /beauty|hairdresser|cosmetics/.test(s) ? CATS.beauty : CATS.shop; };
     const list = pois.filter(p => p.t.name && Math.hypot(p.x, p.z) < R).map(p => ({ ...p, cat: CAT(p), d: Math.hypot(p.x, p.z) })).sort((a, b) => a.d - b.d).slice(0, PHONE ? 60 : 120);
     const AW = 2048, LW = 256, LH = 64, cols = AW / LW, rowsN = Math.ceil(list.length / cols) || 1, AH = 2 ** Math.ceil(Math.log2(rowsN * LH)), atlas = cv(AW, Math.max(64, AH)), x2 = atlas.getContext('2d');
     x2.font = '600 30px "Pretendard","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif'; x2.textBaseline = 'middle';
@@ -3005,7 +3010,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     const lm = new Material({ baseColor: [1, 1, 1, 1], roughness: 1, emissive: [1, 1, 1], emissiveStrength: 1, alphaMode: 'BLEND', doubleSided: true, maps: { base: null, emissive: null } });
     list.forEach((p, i) => { const ax = (i % cols) * LW, ay = Math.floor(i / cols) * LH; let name = p.t.name; while (x2.measureText(name).width > LW - 44 && name.length > 2) name = name.slice(0, -2) + '…';
       const w = Math.min(LW - 4, x2.measureText(name).width + 40), ox = ax + (LW - w) / 2; x2.fillStyle = 'rgba(15,20,28,.88)'; x2.beginPath(); x2.roundRect(ox, ay + 4, w, LH - 8, 14); x2.fill();
-      x2.fillStyle = p.cat[1]; x2.beginPath(); x2.arc(ox + 18, ay + LH / 2, 7, 0, 7); x2.fill(); x2.fillStyle = '#fff'; x2.fillText(name, ox + 32, ay + LH / 2 + 1);
+      x2.fillStyle = '#ffa45c'; x2.beginPath(); x2.arc(ox + 18, ay + LH / 2, 7, 0, 7); x2.fill(); x2.fillStyle = '#fff'; x2.fillText(name, ox + 32, ay + LH / 2 + 1);
       const sw = w / LH * 1.1, sh = 1.1, u0 = ox / AW, u1 = (ox + w) / AW, v0 = (ay + 4) / atlas.height, v1 = (ay + LH - 4) / atlas.height;
       const geo = new Geometry({ position: new Float32Array([-sw / 2, -sh / 2, 0, sw / 2, -sh / 2, 0, sw / 2, sh / 2, 0, -sw / 2, sh / 2, 0]), normal: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), uv: new Float32Array([u0, v1, u1, v1, u1, v0, u0, v0]), index: new Uint32Array([0, 1, 2, 0, 2, 3]) }); computeTangents(geo);
       const n = meshNode(geo, lm); n.castShadow = false; const gy = hAt(p.x, p.z); n.at(p.x, gy + 4.6 + (i % 3) * .5, p.z); n.poi = p; p.node = n; labels.add(n); });
@@ -3062,7 +3067,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     const groundAt = (x, z, fromY) => { let y = hAt(x, z); if (level != null && y < level) y = level - 1.3; // 물속은 어깨까지
       for (const b of bridges) for (let k = 0; k + 1 < b.pts.length; k++) { const a = b.pts[k], c = b.pts[k + 1], dx = c[0] - a[0], dz = c[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2));
         if (Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z) < b.w / 2) { const by = b.ys[k] + (b.ys[k + 1] - b.ys[k]) * t; if (by > y && by < fromY + .5) y = by; } } return y; };
-    labels.visible = false; { const box = $('lbl'); box.innerHTML = ''; for (const p of list) { const b = document.createElement('b'), i = document.createElement('i'); i.style.background = p.cat[1]; b.append(i, p.t.name.length > 16 ? p.t.name.slice(0, 15) + '…' : p.t.name); b.title = p.t.name + ' · ' + p.cat[0]; b.onclick = () => goTo(p); box.append(b); p.el = b; p.ew = 0; } }
+    labels.visible = false; { const box = $('lbl'); box.innerHTML = ''; for (const p of list) { const b = document.createElement('b'), i = document.createElement('i'); i.textContent = p.cat[1]; b.append(i, p.t.name.length > 16 ? p.t.name.slice(0, 15) + '…' : p.t.name); b.title = p.t.name + ' · ' + p.cat[0]; b.onclick = () => goTo(p); box.append(b); p.el = b; p.ew = 0; } }
     place = { isSea: seaCells > 150, baseLevel: level, lat, lon, hAt, groundAt, blocked, list, labels, lampNodes, level, roads, nb: blds.length, nt };
     // 걷기 시작점: 가운데에서 가장 가까운 길
     let sp = [0, 0], best = 1e9, sy = 0; for (const r of roads) if (r.pts) for (let k = 0; k + 1 < r.pts.length; k++) { const q = r.pts[k], d = Math.hypot(q[0], q[1]) - (r.foot ? 0 : 15); if (d < best && !blocked(q[0], q[1])) { best = d; sp = q; const n = r.pts[k + 1]; sy = Math.atan2(-(n[0] - q[0]), -(n[1] - q[1])); } } place.start = sp; place.startYaw = sy;
@@ -3117,8 +3122,13 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   setInterval(() => { if (timeMode === 'now') setTime('now'); }, 60000);
 
   // ---------- 가게 목록 ----------
-  function poiList() { const box = $('poi'); box.innerHTML = place.list.length ? place.list.slice(0, 120).map((p, i) => `<button data-i="${i}"><span><i style="background:${p.cat[1]}"></i></span><span>${Math.round(p.d)}m</span></button>`).join('') : '<p style="padding:10px;margin:0">이름 있는 가게 자료가 없어요.</p>';
-    box.querySelectorAll('button').forEach(b => { const p = place.list[+b.dataset.i]; b.firstChild.append(`${p.t.name} · ${p.cat[0]}`); b.onclick = () => goTo(p); }); }
+  function poiList() { const box = $('poi'), L = place.list.map((p, i) => [p, i]).filter(([p]) => !catSel || p.cat[2] === catSel);
+    box.innerHTML = L.length ? L.slice(0, 120).map(([p, i]) => `<button data-i="${i}"><span><i></i></span><span>${Math.round(p.d)}m</span></button>`).join('') : '<p style="padding:10px;margin:0">이 업종 가게 자료가 없어요.</p>';
+    box.querySelectorAll('button').forEach(b => { const p = place.list[+b.dataset.i]; b.querySelector('i').textContent = p.cat[1]; b.firstChild.append(`${p.t.name} · ${p.cat[0]}`); b.onclick = () => goTo(p); });
+    // 업종 버튼: 있는 업종만, 많은 순
+    const cnt = {}; for (const p of place.list) cnt[p.cat[2]] = (cnt[p.cat[2]] || 0) + 1; const cb = $('cats');
+    cb.innerHTML = `<button data-c="" class="${catSel ? '' : 'on'}">전체 ${place.list.length}</button>` + Object.values(CATS).filter(c => cnt[c[2]]).sort((a, b) => cnt[b[2]] - cnt[a[2]]).map(c => `<button data-c="${c[2]}" class="${catSel === c[2] ? 'on' : ''}">${c[1]} ${c[0]} ${cnt[c[2]]}</button>`).join('');
+    cb.querySelectorAll('button').forEach(b => b.onclick = () => { catSel = b.dataset.c || null; poiList(); }); }
   function goTo(p) { // 가게 앞 길로 순간 이동해 가게를 바라본다
     let best = null, bd = 1e9; for (const r of place.roads) if (r.pts) for (const q of r.pts) { const d = Math.hypot(q[0] - p.x, q[1] - p.z); if (d < bd && d > 3 && !place.blocked(q[0], q[1])) { bd = d; best = q; } }
     const q = best || [p.x + 6, p.z]; startWalk(q, Math.atan2(-(p.x - q[0]), -(p.z - q[1]))); $('poi').classList.remove('on'); }
@@ -3134,7 +3144,8 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   eng.onUpdate(() => { if (!place) return; const c = eng.camera, W = innerWidth, H = innerHeight, walk = eng.mode === 'walk', far = walk ? 90 : 700, max = walk ? (PHONE ? 5 : 8) : (PHONE ? 22 : 40);
     const vp = m4.mul(m4.persp(c.fov, W / H, c.near), m4.lookAt(c.position, c.target)), tg = walk ? c.position : c.target, used = [];
     const cand = place.list.map(p => ({ p, d: Math.hypot(p.x - tg[0], p.z - tg[2]), dc: Math.hypot(p.x - c.position[0], p.z - c.position[2]) })).sort((a, b) => a.d - b.d);
-    let n = 0; for (const { p, dc } of cand) { const el = p.el; if (!el) continue; let show = n < max && dc < far;
+    const cb = $('cats'), bb = bar.offsetHeight + 24 + 'px'; if (cb.style.bottom !== bb) cb.style.bottom = bb; cb.style.display = bar.style.display;
+    let n = 0; for (const { p, dc } of cand) { const el = p.el; if (!el) continue; let show = n < max && dc < far && (!catSel || p.cat[2] === catSel);
       if (show) { const y = p.node.position[1], v = [p.x, y, p.z], cw = vp[3] * v[0] + vp[7] * v[1] + vp[11] * v[2] + vp[15];
         if (cw < .5) show = false; else { const sx = (vp[0] * v[0] + vp[4] * v[1] + vp[8] * v[2] + vp[12]) / cw, sy = (vp[1] * v[0] + vp[5] * v[1] + vp[9] * v[2] + vp[13]) / cw, px = (sx * .5 + .5) * W, py = (.5 - sy * .5) * H;
           if (!p.ew) { el.style.display = 'block'; p.ew = el.offsetWidth; p.eh = el.offsetHeight; }
