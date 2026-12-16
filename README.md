@@ -1,0 +1,8 @@
+# 내 주변 3D
+
+폰에서 열면 GPS 위치 주변 약 400m를 오픈스트리트맵 자료로 바로 3D로 만든다 (engine2, WebGPU / WebGL2).
+
+- 지도 자료: © OpenStreetMap 기여자 (ODbL), Overpass API
+- 지형: Mapzen / AWS Terrain Tiles
+- 재질 사진: Poly Haven (CC0)
+- 위치는 페이지 안에서만 쓰고 저장하지 않는다. 지도 서버에는 약 100m 단위로 반올림한 좌표만 보낸다.
