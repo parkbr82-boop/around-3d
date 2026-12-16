@@ -2169,18 +2169,30 @@ class Camera {
   constructor({ fov = 55, near = .1, position = [0, 2, 6], target = [0, 1, 0] } = {}) { this.fov = fov * Math.PI / 180; this.near = near; this.position = position; this.target = target; }
 }
 
-// 둘러보기 조작: 끌면 돌고, 휠·두 손가락으로 가까이/멀리
+// 둘러보기 조작. 기본: 끌면 돌고, 오른쪽·Shift 끌기와 두 손가락 끌기는 옮기기, 휠·두 손가락 벌리기는 가까이/멀리
+// map: true 면 지도처럼: 끌면(한 손가락) 옮기고, 오른쪽·Shift·Ctrl 끌기는 돌리기, 두 손가락은 벌리기=확대, 비틀기=돌리기, 위아래로 함께 밀기=기울기
 class OrbitControls {
-  constructor(canvas, camera, { target = [0, 1, 0], distance = 6, yaw = .6, pitch = .25, min = 1, max = 80 } = {}) {
-    Object.assign(this, { camera, target, distance, yaw, pitch, min, max, auto: 0 }); this.t = { yaw, pitch, distance };
-    const pts = new Map(); let pinch = 0;
-    canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); });
-    canvas.addEventListener('pointerup', e => { pts.delete(e.pointerId); pinch = 0; }); canvas.addEventListener('pointercancel', e => { pts.delete(e.pointerId); pinch = 0; });
-    canvas.addEventListener('pointermove', e => { if (!pts.has(e.pointerId)) return; const [x, y] = pts.get(e.pointerId);
-      if (pts.size === 1) { this.t.yaw += (e.clientX - x) * .006; this.t.pitch = clamp(this.t.pitch + (e.clientY - y) * .005, -.2, 1.45); }
+  constructor(canvas, camera, { target = [0, 1, 0], distance = 6, yaw = .6, pitch = .25, min = 1, max = 80, map = false, pan = true } = {}) {
+    Object.assign(this, { camera, target, distance, yaw, pitch, min, max, auto: 0, map, pan, enabled: true }); this.t = { yaw, pitch, distance };
+    const pts = new Map(); let pinch = 0, ang = null, mid = null, btn = 0, mod = false;
+    const rotate = (dx, dy) => { this.t.yaw += dx * .006; this.t.pitch = clamp(this.t.pitch + dy * .005, -.2, 1.45); };
+    // 화면에서 끈 만큼 땅 위 중심점을 옮긴다(손가락 아래 땅이 따라오게)
+    const move = (dx, dy) => { if (!this.pan) return; const s = this.distance * 1.1 / Math.max(300, canvas.clientHeight), cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), k = 1 / Math.max(.35, Math.sin(this.pitch));
+      this.target[0] += (-sy * dx - cy * dy * k) * s; this.target[2] += (cy * dx - sy * dy * k) * s; this.onPan?.(this.target); };
+    canvas.addEventListener('contextmenu', e => e.preventDefault());
+    canvas.addEventListener('pointerdown', e => { if (!this.enabled) return; canvas.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); btn = e.button; mod = e.shiftKey || e.ctrlKey || e.metaKey; pinch = 0; ang = null; mid = null; });
+    const up = e => { pts.delete(e.pointerId); pinch = 0; ang = null; mid = null; }; canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+    canvas.addEventListener('pointermove', e => { if (!this.enabled || !pts.has(e.pointerId)) return; const [x, y] = pts.get(e.pointerId), dx = e.clientX - x, dy = e.clientY - y;
       pts.set(e.pointerId, [e.clientX, e.clientY]);
-      if (pts.size === 2) { const [a, b] = [...pts.values()], dd = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) this.t.distance = clamp(this.t.distance * pinch / dd, this.min, this.max); pinch = dd; } });
-    canvas.addEventListener('wheel', e => { e.preventDefault(); this.t.distance = clamp(this.t.distance * Math.exp(e.deltaY * .001), this.min, this.max); }, { passive: false });
+      if (pts.size === 1) { const alt = btn === 2 || btn === 1 || mod; if (this.map ? alt : !alt) rotate(dx, dy); else move(dx, dy); return; }
+      if (pts.size !== 2) return;
+      const [a, b] = [...pts.values()], dd = Math.hypot(a[0] - b[0], a[1] - b[1]), an = Math.atan2(b[1] - a[1], b[0] - a[0]), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      if (pinch) this.t.distance = clamp(this.t.distance * pinch / dd, this.min, this.max);
+      if (mid) { const mx = m[0] - mid[0], my = m[1] - mid[1];
+        if (this.map) { let da = an - ang; da = Math.atan2(Math.sin(da), Math.cos(da)); this.t.yaw -= da; if (Math.abs(my) > Math.abs(mx) * 1.5) this.t.pitch = clamp(this.t.pitch + my * .004, .15, 1.45); }
+        else move(mx, my); }
+      pinch = dd; ang = an; mid = m; });
+    canvas.addEventListener('wheel', e => { if (!this.enabled) return; e.preventDefault(); this.t.distance = clamp(this.t.distance * Math.exp(e.deltaY * .001), this.min, this.max); }, { passive: false });
   }
   update(dt) {
     const k = 1 - Math.exp(-dt * 10); this.t.yaw += this.auto * dt;
@@ -2210,7 +2222,7 @@ class Engine {
     else if (this.qAvg >= .015 && this.qAvg <= .022) this.qT = Math.min(this.qT, 1); }
   onUpdate(f) { this.updates.push(f); return this; }
   // 걷기 켜기/끄기. 처음 켤 때 opts 로 시작 위치 등을 준다 (WalkControls 참고)
-  walk(on = true, opts = {}) { if (!this.walker) this.walker = new WalkControls(this.canvas, this.camera, this.scene, opts); this.walker.enabled = on; this.mode = on ? 'walk' : 'orbit'; return this.walker; }
+  walk(on = true, opts = {}) { if (!this.walker) this.walker = new WalkControls(this.canvas, this.camera, this.scene, opts); this.walker.enabled = on; if (this.controls) this.controls.enabled = !on; this.mode = on ? 'walk' : 'orbit'; return this.walker; }
   step(dt) {
     this.time += dt; for (const f of this.updates) f(dt, this.time);
     for (const a of this.animators) a.update(dt);
@@ -2601,6 +2613,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   #poi{position:fixed;right:10px;top:max(10px,env(safe-area-inset-top));width:min(300px,70vw);max-height:60vh;overflow:auto;background:rgba(10,18,30,.82);border-radius:12px;padding:6px;display:none;z-index:3}
   #poi.on{display:block} #poi button{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;font:inherit;font-size:14px;color:#fff;background:none;border:0;border-bottom:1px solid rgba(255,255,255,.08);padding:10px 8px;cursor:pointer}
   #poi button span:last-child{color:#9fb0c6;white-space:nowrap} #poi i{font-style:normal;margin-right:6px}
+  #here{position:fixed;left:50%;top:max(12px,env(safe-area-inset-top));transform:translateX(-50%);display:none;z-index:4;font:inherit;font-size:15px;font-weight:700;color:#1a1208;background:#ffa45c;border:0;border-radius:20px;padding:10px 16px;box-shadow:0 3px 10px rgba(0,0,0,.4);cursor:pointer}
   #cats{position:fixed;left:50%;transform:translateX(-50%);display:flex;gap:6px;overflow-x:auto;max-width:calc(100vw - 16px);padding:4px;z-index:2;scrollbar-width:none} #cats::-webkit-scrollbar{display:none}
   #cats button{flex:none;font:inherit;font-size:13px;color:#fff;background:rgba(10,18,30,.72);border:1px solid rgba(255,255,255,.2);border-radius:16px;padding:6px 10px;cursor:pointer;white-space:nowrap} #cats button.on{background:#ffa45c;color:#1a1208;border-color:#ffa45c;font-weight:700}
   #credit{position:fixed;right:8px;bottom:2px;font-size:10px;color:rgba(255,255,255,.55);pointer-events:none;z-index:2}
@@ -2614,11 +2627,11 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     <div class="row"><input id="ll" placeholder="위도, 경도 (예: 37.5665, 126.9780)" inputmode="decimal"><button id="llgo">열기</button></div>
     <div id="err"></div>
     <small>위치는 이 화면 안에서만 쓰고 저장하지 않습니다. 지도 자료를 받으려고 약 100m 단위로 뭉갠 좌표만 지도 서버(오픈스트리트맵 Overpass·지형 타일)에 보냅니다.</small>
-  </div></div><div id="poi"></div><div id="wx"></div><div id="lbl"></div><div id="cats"></div><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles · 국내 건물 브이월드(국토교통부) · 날씨 Open-Meteo</div>`);
+  </div></div><div id="poi"></div><div id="wx"></div><div id="lbl"></div><div id="cats"></div><button id="here">📍 여기로 새로 만들기</button><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles · 국내 건물 브이월드(국토교통부) · 날씨 Open-Meteo</div>`);
   const err = t => { $('err').textContent = t; };
 
   // ---------- 엔진 ----------
-  let eng; try { eng = await Engine.create($('c'), { orbit: { target: [0, 0, 0], distance: 260, yaw: -2.0, pitch: .62, min: 15, max: 900 }, camera: { fov: 55, near: .2 }, ...(PHONE ? { pixelRatio: Math.min(devicePixelRatio || 1, 1.25) } : {}) }); } catch (e) { msg.textContent = e.message; throw e; }
+  let eng; try { eng = await Engine.create($('c'), { orbit: { target: [0, 0, 0], distance: 260, yaw: -2.0, pitch: .62, min: 15, max: 900, map: true }, camera: { fov: 55, near: .2 }, ...(PHONE ? { pixelRatio: Math.min(devicePixelRatio || 1, 1.25) } : {}) }); } catch (e) { msg.textContent = e.message; throw e; }
   const S = eng.scene; msg.classList.add('off');
   // 폰에서 WebGPU 가 그리다 실패하면 WebGL2 로 다시 연다. 다른 오류는 화면에 보여 준다
   const retry = () => { const u = new URL(location.href); u.searchParams.set('backend', 'webgl2'); if (place) { u.searchParams.set('lat', place.lat.toFixed(5)); u.searchParams.set('lon', place.lon.toFixed(5)); } location.replace(u); };
@@ -3149,6 +3162,8 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   eng.onUpdate(() => { if (!place) return; const c = eng.camera, W = innerWidth, H = innerHeight, walk = eng.mode === 'walk', far = walk ? 90 : 700, max = walk ? (PHONE ? 5 : 8) : (PHONE ? 22 : 40);
     const vp = m4.mul(m4.persp(c.fov, W / H, c.near), m4.lookAt(c.position, c.target)), tg = walk ? c.position : c.target, used = [];
     const cand = place.list.map(p => ({ p, d: Math.hypot(p.x - tg[0], p.z - tg[2]), dc: Math.hypot(p.x - c.position[0], p.z - c.position[2]) })).sort((a, b) => a.d - b.d);
+    if (!walk) { const T = eng.controls.target, r = Math.hypot(T[0], T[2]), lim = R2 * 1.6; if (r > lim) { T[0] *= lim / r; T[2] *= lim / r; }
+      const gy = place.hAt(Math.max(-R2, Math.min(R2, T[0])), Math.max(-R2, Math.min(R2, T[2]))) + 2; T[1] += (gy - T[1]) * .15; $('here').style.display = r > R * .65 ? 'block' : 'none'; } else $('here').style.display = 'none';
     const cb = $('cats'), bb = bar.offsetHeight + 24 + 'px'; if (cb.style.bottom !== bb) cb.style.bottom = bb; cb.style.display = bar.style.display;
     let n = 0; for (const { p, dc } of cand) { const el = p.el; if (!el) continue; let show = n < max && dc < far && (!catSel || p.cat[2] === catSel);
       if (show) { const y = p.node.position[1], v = [p.x, y, p.z], cw = vp[3] * v[0] + vp[7] * v[1] + vp[11] * v[2] + vp[15];
@@ -3182,6 +3197,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     catch { err('주소 검색이 막혔어요. 위도, 경도를 넣어 주세요.'); } };
   $('go').onclick = search; $('q').onkeydown = e => { if (e.key === 'Enter') search(); };
   $('llgo').onclick = () => { const m = $('ll').value.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/); if (!m) return err('예: 37.5665, 126.9780'); open(+m[1], +m[2]); };
+  $('here').onclick = () => { if (!place) return; const T = eng.controls.target, kx = 111320 * Math.cos(place.lat * Math.PI / 180); $('here').style.display = 'none'; open(place.lat - T[2] / 110540, place.lon + T[0] / kx); };
   globalThis.DEMO = { eng, open, setTime, setWx, startWalk, get place() { return place; } };
   eng.start();
   const qs = new URLSearchParams(location.search);
