@@ -1231,7 +1231,7 @@ class Renderer {
     this.cloudTex = [0, 1].map(() => d.createTexture({ size: [hw, hh], format: 'rgba16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING }));
     const cbg = (h, c) => d.createBindGroup({ layout: this.bglCloud, entries: [{ binding: 0, resource: h.createView() }, { binding: 1, resource: { buffer: this.cloudU } }, { binding: 2, resource: c.createView() }, { binding: 3, resource: (this.skyHdr || this.black).createView() }] });
     this.cloudBGs = () => { this.cloudBG = this.cloudTex.map(t => cbg(t, this.black)); this.skyBG = this.cloudTex.map(t => cbg(this.black, t)); }; this.cloudBGs(); // 구름 계산용(지난 그림 읽기), 하늘용(새 그림 읽기)
-    this.prevVP = null; this.taaOK = false; this.taaK = 0;
+    this.prevVP = null; this.taaOK = false; this.taaK = 0; this.reflOK = false;
     this.taaTex = [0, 1].map(() => d.createTexture({ size: [w, h], format: 'rgba16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC | T.COPY_DST }));
     this.fxTex = d.createTexture({ size: [w, h], format: 'rgba16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC });
     this.cineBG = [0, 1].map(k => d.createBindGroup({ layout: this.cinePipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.hdrTex.createView() }, { binding: 1, resource: this.preD.createView() }, { binding: 2, resource: this.samp.lin }, { binding: 3, resource: { buffer: this.cineU[k] } }] }));
@@ -1505,7 +1505,9 @@ class Renderer {
       if (!this.hdrOn) { p.setPipeline(this.cloudPipe); p.setBindGroup(0, this.frameBGnoAO); p.setBindGroup(1, this.cloudBG[ck]); p.draw(3); } p.end(); }
     this.prevVP = vp; this.prevVP0 = vp0;
     // 물 거울 화면: 수면 아래를 잘라 내고 위아래를 뒤집어 그린다(반 크기)
-    if (scene.water) { const p = enc.beginRenderPass({ colorAttachments: [{ view: this.reflTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+    // water.reflectEvery: n 프레임마다 한 번만 거울을 다시 그린다(폰 성능용, 그 사이엔 지난 거울)
+    const reflNow = scene.water && (!this.reflOK || this.frame % (scene.water.reflectEvery || 1) === 0); if (reflNow) this.reflOK = true;
+    if (reflNow) { const p = enc.beginRenderPass({ colorAttachments: [{ view: this.reflTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
         depthStencilAttachment: { view: this.reflDepth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
       p.setBindGroup(0, this.frameBGR); const pr = frustum(vpR);
       for (const x of opaqueAll) { if (x.wc[1] + x.rad < WL - .2 || !pr.every(q => q[0] * x.wc[0] + q[1] * x.wc[1] + q[2] * x.wc[2] + q[3] > -x.rad)) continue;
@@ -2656,7 +2658,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   const err = t => { $('err').textContent = t; };
 
   // ---------- 엔진 ----------
-  let eng; try { eng = await Engine.create($('c'), { orbit: { target: [0, 0, 0], distance: 260, yaw: -2.0, pitch: .62, min: 15, max: 900, map: true }, camera: { fov: 55, near: .2 }, ...(PHONE ? { pixelRatio: Math.min(devicePixelRatio || 1, 1.25) } : {}) }); } catch (e) { msg.textContent = e.message; throw e; }
+  let eng; try { eng = await Engine.create($('c'), { orbit: { target: [0, 0, 0], distance: 260, yaw: -2.0, pitch: .62, min: 15, max: 900, map: true }, camera: { fov: 55, near: .2 }, ...(PHONE ? { pixelRatio: 1 } : {}) }); } catch (e) { msg.textContent = e.message; throw e; }
   const S = eng.scene; msg.classList.add('off');
   // 폰에서 WebGPU 가 그리다 실패하면 WebGL2 로 다시 연다. 다른 오류는 화면에 보여 준다
   const retry = () => { const u = new URL(location.href); u.searchParams.set('backend', 'webgl2'); if (place) { u.searchParams.set('lat', place.lat.toFixed(5)); u.searchParams.set('lon', place.lon.toFixed(5)); } location.replace(u); };
@@ -2665,7 +2667,8 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     b.style.cssText = 'position:fixed;left:10px;right:10px;top:50px;z-index:9;background:#3a1414;color:#ffd9cf;padding:12px;border-radius:10px;font-size:13px;line-height:1.5';
     b.textContent = '오류: ' + m + ' (' + eng.backend + ')'; const bt = document.createElement('button'); bt.textContent = '가벼운 모드로 다시 열기'; bt.style.cssText = 'display:block;margin-top:8px;font:inherit;padding:8px 12px;border-radius:8px'; bt.onclick = retry; if (eng.backend === 'webgpu') b.append(bt); };
   addEventListener('error', e => showErr(e.message)); addEventListener('unhandledrejection', e => showErr(e.reason?.message || String(e.reason)));
-  S.tonemap = 'neutral'; S.fog = { density: .0006, height: 80, shafts: .6 }; S.gi = false; S.grade = { temperature: .05, saturation: 1.05, contrast: 1.04, vignette: .18 }; S.moon = { color: [.55, .7, 1], intensity: .05 }; S.shadowDistance = 140; S.clouds.coverage = .35;
+  S.tonemap = 'neutral'; S.fog = { density: .0006, height: 80, shafts: .6 }; S.gi = false; S.grade = { temperature: .05, saturation: 1.05, contrast: 1.04, vignette: .18 }; S.moon = { color: [.55, .7, 1], intensity: .05 }; S.shadowDistance = PHONE ? 80 : 140; if (PHONE) S.clouds.steps = 12; S.clouds.coverage = .35;
+  if (PHONE) { S.ao = false; S.fog.shafts = 0; } // 폰: 화면 공간 효과(SSAO·SSR·TAA·빛줄기) 끔
 
   // ---------- 재료 ----------
   const img = async (n, srgb = true) => new Texture(await createImageBitmap(new Blob([await fetchBytes(n)]), { colorSpaceConversion: 'none' }), { srgb });
@@ -3031,7 +3034,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
 
     // 장면에 넣기
     if (world) S.remove(world); world = new Node('world'); finish(world); groundNodes.forEach(n => world.add(n)); S.add(world);
-    S.water = level != null ? { level: level + .05, sea: .05, wind: [1, .4], foam: .2, steep: .6, ripple: .5 } : null;
+    S.water = level != null ? { level: level + .05, sea: .05, wind: [1, .4], foam: .2, steep: .6, ripple: .5, reflectEvery: PHONE ? 4 : 1 } : null;
     // 가로등 빛: 가까운 것부터 최대 120개
     lamps.sort((a, b) => Math.hypot(a[0], a[2]) - Math.hypot(b[0], b[2]));
     const lampNodes = lamps.slice(0, PHONE ? 16 : 40).map(p => { const n = lightNode({ type: 'spot', color: [1, .8, .55], intensity: 0, range: 18, inner: .5, outer: 1.1 }).at(...p).turn(0, -Math.PI / 2); world.add(n); return n; });
@@ -3184,7 +3187,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
 
   // 이름판은 카메라 쪽을 보고, 가까운 것만 보인다
   // 가게 이름: 화면 위 글자(선명함). 가까운 것부터, 겹치면 뺀다
-  eng.onUpdate(() => { if (!place) return; const c = eng.camera, W = innerWidth, H = innerHeight, walk = eng.mode === 'walk', far = walk ? 90 : 700, max = walk ? (PHONE ? 5 : 8) : (PHONE ? 22 : 40);
+  let lblF = 0; eng.onUpdate(() => { if (!place || (PHONE && (lblF++ & 1))) return; const c = eng.camera, W = innerWidth, H = innerHeight, jr = $('joy').getBoundingClientRect(), HB = H - bar.offsetHeight - $('cats').offsetHeight - 34, walk = eng.mode === 'walk', far = walk ? 90 : 700, max = walk ? (PHONE ? 5 : 8) : (PHONE ? 22 : 40);
     const vp = m4.mul(m4.persp(c.fov, W / H, c.near), m4.lookAt(c.position, c.target)), tg = walk ? c.position : c.target, used = [];
     const cand = place.list.map(p => ({ p, d: Math.hypot(p.x - tg[0], p.z - tg[2]), dc: Math.hypot(p.x - c.position[0], p.z - c.position[2]) })).sort((a, b) => a.d - b.d);
     if (!walk) { const T = eng.controls.target, r = Math.hypot(T[0], T[2]), lim = R2 * 1.6; if (r > lim) { T[0] *= lim / r; T[2] *= lim / r; }
@@ -3195,12 +3198,12 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
         if (cw < .5) show = false; else { const sx = (vp[0] * v[0] + vp[4] * v[1] + vp[8] * v[2] + vp[12]) / cw, sy = (vp[1] * v[0] + vp[5] * v[1] + vp[9] * v[2] + vp[13]) / cw, px = (sx * .5 + .5) * W, py = (.5 - sy * .5) * H;
           if (!p.ew) { el.style.display = 'block'; p.ew = el.offsetWidth; p.eh = el.offsetHeight; }
           const x0 = px - p.ew / 2, y0 = py - p.eh - 6, r = [x0 - 2, y0 - 2, x0 + p.ew + 2, y0 + p.eh + 2];
-          if (r[2] < 0 || r[0] > W || r[3] < 0 || r[1] > H - 60 || used.some(u => r[0] < u[2] && r[2] > u[0] && r[1] < u[3] && r[3] > u[1])) show = false;
+          if (r[2] < 0 || r[0] > W || r[3] < 0 || r[3] > HB || (r[0] < jr.right && r[3] > jr.top && r[1] < jr.bottom) || used.some(u => r[0] < u[2] && r[2] > u[0] && r[1] < u[3] && r[3] > u[1])) show = false;
           else { used.push(r); n++; el.style.transform = `translate(${x0.toFixed(1)}px,${y0.toFixed(1)}px)`; el.style.zIndex = String(1000 - Math.round(dc)); } } }
       el.style.display = show ? 'block' : 'none'; } });
 
   // ---------- 버튼 ----------
-  const TM = [['now', '🕒', '지금'], ['day', '☀️', '낮'], ['dusk', '🌇', '노을'], ['night', '🌙', '밤']], WM = [['live', '🛰️', '실시간'], ['clear', '🌤️', '맑음'], ['rain', '🌧️', '비'], ['snow', '❄️', '눈']];
+  const TM = [['now', '⏰', '지금'], ['day', '☀️', '낮'], ['dusk', '🌇', '노을'], ['night', '🌙', '밤']], WM = [['live', '🛰️', '실시간'], ['clear', '🌤️', '맑음'], ['rain', '🌧️', '비'], ['snow', '❄️', '눈']];
   bar.innerHTML = `<button id="tbtn"></button><button id="wbtn"></button><button id="walk"><b>🚶</b>걷기</button><button id="list"><b>📋</b>목록</button><button id="where"><b>📍</b>위치</button>`;
   const updBar = () => { const t = TM.find(x => x[0] === timeMode) || TM[0], w = WM.find(x => x[0] === wx) || WM[0]; $('tbtn').innerHTML = `<b>${t[1]}</b>${t[2]}`; $('wbtn').innerHTML = `<b>${w[1]}</b>${w[2]}`; };
   $('tbtn').onclick = () => { const i = TM.findIndex(x => x[0] === timeMode); setTime(TM[(i + 1) % TM.length][0]); updBar(); };
