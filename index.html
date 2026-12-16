@@ -2091,7 +2091,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
 (async () => {
   const { Engine, Material, Texture, Geometry, Node, meshNode, lightNode, computeTangents, fetchBytes } = ENGINE2;
   const $ = id => document.getElementById(id), msg = $('msg'), info = $('info'), bar = $('bar');
-  const R = 380, R2 = 650, CELL = 3, CH = 160; // 건물 반경, 물 반경, 땅 격자(m), 덩어리 크기(m)
+  const PHONE = /Android|iPhone|iPad/i.test(navigator.userAgent), R = PHONE ? 330 : 380, R2 = PHONE ? 520 : 620, CELL = PHONE ? 5 : 4, CH = 260; // 건물 반경, 물 반경, 땅 격자(m), 덩어리 크기(m)
 
   // ---------- 화면 ----------
   document.head.insertAdjacentHTML('beforeend', `<style>
@@ -2119,7 +2119,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
   const err = t => { $('err').textContent = t; };
 
   // ---------- 엔진 ----------
-  let eng; try { eng = await Engine.create($('c'), { orbit: { target: [0, 0, 0], distance: 260, yaw: -2.0, pitch: .62, min: 15, max: 900 }, camera: { fov: 55, near: .2 } }); } catch (e) { msg.textContent = e.message; throw e; }
+  let eng; try { eng = await Engine.create($('c'), { orbit: { target: [0, 0, 0], distance: 260, yaw: -2.0, pitch: .62, min: 15, max: 900 }, camera: { fov: 55, near: .2 }, ...(PHONE ? { pixelRatio: Math.min(devicePixelRatio || 1, 1.25) } : {}) }); } catch (e) { msg.textContent = e.message; throw e; }
   const S = eng.scene; msg.classList.add('off');
   // 폰에서 WebGPU 가 그리다 실패하면 WebGL2 로 다시 연다. 다른 오류는 화면에 보여 준다
   const retry = () => { const u = new URL(location.href); u.searchParams.set('backend', 'webgl2'); if (place) { u.searchParams.set('lat', place.lat.toFixed(5)); u.searchParams.set('lon', place.lon.toFixed(5)); } location.replace(u); };
@@ -2181,6 +2181,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
     glass: [[.8, .9, 1, 1], [.75, .8, .82, 1]].map(c => facMat(FAC.glass, c, 1, .35)),
     shop: [facMat(FAC.shop, [1, 1, 1, 1])],
     roof: [[.5, .52, .55, 1], [.3, .45, .38, 1], [.62, .63, .64, 1], [.3, .42, .58, 1]].map(c => new Material({ baseColor: c, roughness: .9, uvScale: [.25, .25], maps: { base: floorT, normal: floorN } })),
+    ground: new Material({ baseColor: [1, 1, 1, 1], roughness: .88, uvScale: [.35, .35], maps: { normal: floorN } }),
     pave: new Material({ baseColor: [.2, .2, .21, 1], roughness: .85, uvScale: [.4, .4], maps: { normal: floorN } }),
     grass: new Material({ baseColor: [.16, .26, .09, 1], roughness: .95, uvScale: [.3, .3], maps: { normal: plasN } }),
     wood: new Material({ baseColor: [.1, .17, .07, 1], roughness: .95, uvScale: [.3, .3], maps: { normal: plasN } }),
@@ -2303,7 +2304,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
     for (let j = 0; j < GN; j++) for (let i = 0; i < GN; i++) hs[j * GN + i] = H0(GO + i * CELL, GO + j * CELL) - href;
     // 땅 종류 격자 (칸 가운데): 0 포장 1 잔디 2 숲 3 모래 4 물 5 주차장·마당
     const cls = { n: GN - 1, s: CELL, o: GO, a: new Uint8Array((GN - 1) * (GN - 1)) };
-    const blds = [], pois = [], trees = [], roads = [], waterPolys = [];
+    const blds = [], pois = [], trees = [], roads = [], waterPolys = [], groundNodes = [];
     const ringsOf = e => e.type === 'way' ? [P(e.geometry)] : rings(e.members.filter(m => m.role !== 'inner' && m.geometry).map(m => P(m.geometry)));
     const holesOf = e => e.type === 'relation' ? rings(e.members.filter(m => m.role === 'inner' && m.geometry).map(m => P(m.geometry))) : [];
     for (const e of osm.elements) { const t = e.tags || {};
@@ -2330,16 +2331,18 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
     const bg = { n: 2 * R2, s: 1, o: -R2, a: new Uint8Array(4 * R2 * R2) };
     say(`건물 ${blds.length}채 · 길 ${roads.length}개 · 가게 ${pois.length}곳 만드는 중…`); await new Promise(r => setTimeout(r, 30));
 
-    // 땅
-    const gmat = [M.pave, M.grass, M.wood, M.sand, M.bed, M.park];
-    for (let j = 0; j < cls.n; j++) for (let i = 0; i < cls.n; i++) { const x = GO + i * CELL, z = GO + j * CELL, c = cls.a[j * cls.n + i], k = j * GN + i;
-      const g = gb(gmat[c], x, z); const a = [x, hs[k + GN], z + CELL], b = [x + CELL, hs[k + GN + 1], z + CELL], cc = [x + CELL, hs[k + 1], z], d = [x, hs[k], z];
-      const n1 = nrm(cross([b[0] - a[0], b[1] - a[1], 0], [d[0] - a[0], d[1] - a[1], d[2] - a[2]]));
-      // 법선은 높이 기울기로 (부드럽게)
-      const nAt = (ii, jj) => { const q = (y, x) => hs[Math.max(0, Math.min(GN - 1, y)) * GN + Math.max(0, Math.min(GN - 1, x))]; return nrm([q(jj, ii - 1) - q(jj, ii + 1), 2 * CELL, q(jj - 1, ii) - q(jj + 1, ii)]); };
-      const s = g.P.length / 3; vtx(g, a, nAt(i, j + 1), [a[0], a[2]]); vtx(g, b, nAt(i + 1, j + 1), [b[0], b[2]]); vtx(g, cc, nAt(i + 1, j), [cc[0], cc[2]]); vtx(g, d, nAt(i, j), [d[0], d[2]]);
-      g.I.push(s, s + 1, s + 2, s, s + 2, s + 3); void n1; }
-    // 가장자리 바깥 큰 판 (지평선까지)
+    // 땅: 덩어리마다 꼭짓점을 나눠 쓰는 격자 하나. 땅 종류는 꼭짓점 색으로
+    { const COL = [[.2, .2, .21], [.08, .15, .045], [.045, .09, .03], [.5, .45, .33], [.2, .18, .15], [.25, .25, .27]], cc = Math.round(CH / CELL);
+      const q = (y, x) => hs[Math.max(0, Math.min(GN - 1, y)) * GN + Math.max(0, Math.min(GN - 1, x))];
+      for (let cj = 0; cj < cls.n; cj += cc) for (let ci = 0; ci < cls.n; ci += cc) { const i1 = Math.min(cls.n, ci + cc), j1 = Math.min(cls.n, cj + cc), w = i1 - ci + 1, h = j1 - cj + 1, nv = w * h;
+        const P = new Float32Array(nv * 3), N = new Float32Array(nv * 3), U = new Float32Array(nv * 2), C = new Float32Array(nv * 4), I = new Uint32Array((w - 1) * (h - 1) * 6);
+        for (let j = cj, v = 0; j <= j1; j++) for (let i = ci; i <= i1; i++, v++) { const x = GO + i * CELL, z = GO + j * CELL; P.set([x, hs[j * GN + i], z], v * 3);
+          N.set(nrm([q(j, i - 1) - q(j, i + 1), 2 * CELL, q(j - 1, i) - q(j + 1, i)]), v * 3); U.set([x, z], v * 2);
+          let r = 0, g = 0, b = 0; for (const [a, c] of [[-1, -1], [0, -1], [-1, 0], [0, 0]]) { const ii = Math.max(0, Math.min(cls.n - 1, i + a)), jj = Math.max(0, Math.min(cls.n - 1, j + c)), k = COL[cls.a[jj * cls.n + ii]]; r += k[0]; g += k[1]; b += k[2]; }
+          C.set([r / 4, g / 4, b / 4, 1], v * 4); }
+        for (let j = 0, o = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const d = j * w + i, cc2 = d + 1, a = d + w, bb = a + 1; I.set([a, bb, cc2, a, cc2, d], o); o += 6; }
+        const geo = new Geometry({ position: P, normal: N, uv: U, index: I }); geo.color = C; computeTangents(geo); groundNodes.push(meshNode(geo, M.ground)); } }
+    // 가장자리 바깥 큰 판 (색은 포장) (지평선까지)
     { const g = gb(M.pave, 0, 0), y = level != null ? level + .3 : Math.min(...[0, GN - 1].flatMap(j => [0, GN - 1].map(i => hs[j * GN + i]))) - 1, E = 6000;
       const ring = [[-R2, -R2], [R2, -R2], [R2, R2], [-R2, R2]], out = [[-E, -E], [E, -E], [E, E], [-E, E]];
       for (let k = 0; k < 4; k++) { const a = ring[k], b = ring[(k + 1) % 4], c = out[(k + 1) % 4], d = out[k]; quad(g, [c[0], y, c[1]], [d[0], y, d[1]], [a[0], y - .01, a[1]], [b[0], y - .01, b[1]], [c[0], c[1]], [d[0], d[1]], [a[0], a[1]], [b[0], b[1]]); } }
@@ -2398,13 +2401,13 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
     for (const r of roads) if (r.pts && !r.foot && !r.bridge && r.w >= 7) { let acc = 0; for (let k = 1; k < r.pts.length; k++) { const a = r.pts[k - 1], b = r.pts[k], L = Math.hypot(b[0] - a[0], b[1] - a[1]); acc += L; if (acc < 11) continue; acc = 0;
       const nx = -(b[1] - a[1]) / L, nz = (b[0] - a[0]) / L; for (const sg of [-1, 1]) trees.push([b[0] + nx * sg * (r.w / 2 + 1.6), b[1] + nz * sg * (r.w / 2 + 1.6), .85, 1]); } }
     // 나무 모양: 줄기 + 울퉁불퉁한 잎 덩어리 두세 개
-    const blob = (g, cx, cy, cz, rad) => { const S = 7, Rg = 5, base = g.P.length / 3; for (let a = 0; a <= Rg; a++) for (let b = 0; b <= S; b++) { const th = a / Rg * Math.PI, ph = b / S * Math.PI * 2, n = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)], k = rad * (.82 + rnd() * .3) * (b === S ? 1 : 1);
+    const blob = (g, cx, cy, cz, rad) => { const S = 6, Rg = 4, base = g.P.length / 3; for (let a = 0; a <= Rg; a++) for (let b = 0; b <= S; b++) { const th = a / Rg * Math.PI, ph = b / S * Math.PI * 2, n = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)], k = rad * (.82 + rnd() * .3) * (b === S ? 1 : 1);
         vtx(g, [cx + n[0] * k, cy + n[1] * k * .85, cz + n[2] * k], n, [ph * rad, th * rad]); }
       for (let a = 0; a < Rg; a++) for (let b = 0; b < S; b++) { const i = base + a * (S + 1) + b; g.I.push(i, i + 1, i + S + 1, i + 1, i + S + 2, i + S + 1); } };
     let nt = 0; for (const [x, z, sc, street] of trees) { if (!free(x, z, street ? .5 : 1.5) || Math.abs(x) > R2 - 5 || Math.abs(z) > R2 - 5) continue; if (cls.a[Math.floor((z - GO) / CELL) * cls.n + Math.floor((x - GO) / CELL)] === 4) continue; nt++;
       const y = hAt(x, z), h = (3 + rnd() * 3) * sc, tg = gb(M.trunk, x, z); const r0 = .14 * sc + .05;
       for (let k = 0; k < 5; k++) { const a0 = k / 5 * Math.PI * 2, a1 = (k + 1) / 5 * Math.PI * 2; quad(tg, [x + Math.cos(a1) * r0, y, z + Math.sin(a1) * r0], [x + Math.cos(a0) * r0, y, z + Math.sin(a0) * r0], [x + Math.cos(a0) * r0 * .6, y + h * .75, z + Math.sin(a0) * r0 * .6], [x + Math.cos(a1) * r0 * .6, y + h * .75, z + Math.sin(a1) * r0 * .6], [0, 0], [1, 0], [1, 1], [0, 1]); }
-      const lg = gb(pick(M.leaf), x, z), cr = (1.5 + rnd() * 1.4) * sc; blob(lg, x, y + h * .7 + cr * .5, z, cr); blob(lg, x + (rnd() - .5) * cr, y + h * .7 + cr * .1, z + (rnd() - .5) * cr, cr * .75); }
+      const lg = gb(pick(M.leaf), x, z), cr = (1.5 + rnd() * 1.4) * sc; blob(lg, x, y + h * .7 + cr * .5, z, cr); if (!PHONE) blob(lg, x + (rnd() - .5) * cr, y + h * .7 + cr * .1, z + (rnd() - .5) * cr, cr * .75); }
 
     // 가로등 (밤에 켜짐): 길을 따라 25m
     const lamps = []; for (const r of roads) if (r.pts && !r.foot && r.w >= 5) { let acc = 12; for (let k = 1; k < r.pts.length; k++) { const a = r.pts[k - 1], b = r.pts[k], L = Math.hypot(b[0] - a[0], b[1] - a[1]); acc += L; if (acc < 26) continue; acc = 0;
@@ -2416,11 +2419,11 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
       const ag = gb(M.pole, x, z); quad(ag, [x, y + 6.9, z], [hx, y + 6.9, hz], [hx, y + 7.05, hz], [x, y + 7.05, z], [0, 0], [1, 0], [1, 1], [0, 1]); } }
 
     // 장면에 넣기
-    if (world) S.remove(world); world = new Node('world'); finish(world); S.add(world);
+    if (world) S.remove(world); world = new Node('world'); finish(world); groundNodes.forEach(n => world.add(n)); S.add(world);
     S.water = level != null ? { level: level + .05, sea: .05, wind: [1, .4], foam: .2 } : null;
     // 가로등 빛: 가까운 것부터 최대 120개
     lamps.sort((a, b) => Math.hypot(a[0], a[2]) - Math.hypot(b[0], b[2]));
-    const lampNodes = lamps.slice(0, 120).map(p => { const n = lightNode({ type: 'spot', color: [1, .8, .55], intensity: 0, range: 18, inner: .5, outer: 1.1 }).at(...p).turn(0, -Math.PI / 2); world.add(n); return n; });
+    const lampNodes = lamps.slice(0, PHONE ? 16 : 40).map(p => { const n = lightNode({ type: 'spot', color: [1, .8, .55], intensity: 0, range: 18, inner: .5, outer: 1.1 }).at(...p).turn(0, -Math.PI / 2); world.add(n); return n; });
     // 내 위치 표시
     const me = new Node('me'); { const g = gb(M.me, 0, 0), y = hAt(0, 0); for (let k = 0; k < 8; k++) { const a0 = k / 8 * Math.PI * 2, a1 = (k + 1) / 8 * Math.PI * 2;
       quad(g, [Math.cos(a1) * .05, y + 2.2, Math.sin(a1) * .05], [Math.cos(a0) * .05, y + 2.2, Math.sin(a0) * .05], [Math.cos(a0) * .7, y + 3.4, Math.sin(a0) * .7], [Math.cos(a1) * .7, y + 3.4, Math.sin(a1) * .7], [0, 0], [1, 0], [1, 1], [0, 1]);
@@ -2429,7 +2432,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
     // 가게 이름판: 이름이 있는 곳. 글자판 한 장(아틀라스)에 모아 그린다
     const CAT = p => { const a = p.t.amenity || '', s = p.t.shop || ''; return /restaurant|fast_food|food_court/.test(a) ? ['음식', '#ff7a3d'] : /cafe|ice_cream/.test(a) ? ['카페', '#b9824b'] : /bar|pub|biergarten/.test(a) ? ['술집', '#b04ad6'] :
       /convenience|supermarket/.test(s) ? ['편의점', '#2fa36b'] : s ? ['가게', '#3f86e0'] : ['기타', '#888']; };
-    const list = pois.filter(p => p.t.name && Math.hypot(p.x, p.z) < R).map(p => ({ ...p, cat: CAT(p), d: Math.hypot(p.x, p.z) })).sort((a, b) => a.d - b.d).slice(0, 240);
+    const list = pois.filter(p => p.t.name && Math.hypot(p.x, p.z) < R).map(p => ({ ...p, cat: CAT(p), d: Math.hypot(p.x, p.z) })).sort((a, b) => a.d - b.d).slice(0, PHONE ? 60 : 120);
     const AW = 2048, LW = 256, LH = 64, cols = AW / LW, rowsN = Math.ceil(list.length / cols) || 1, AH = 2 ** Math.ceil(Math.log2(rowsN * LH)), atlas = cv(AW, Math.max(64, AH)), x2 = atlas.getContext('2d');
     x2.font = '600 30px "Pretendard","Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif'; x2.textBaseline = 'middle';
     const labels = new Node('labels'); world.add(labels);
