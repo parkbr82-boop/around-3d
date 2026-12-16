@@ -92,7 +92,7 @@ const mix = (a, b, t) => a + (b - a) * t;
 
 // ---- shaders.js ----
 // WGSL 셰이더 모음
-const FRAME = /* wgsl */`
+const FRAME_T = /* wgsl */`
 struct Frame {
   viewProj: mat4x4f, invViewProj: mat4x4f, view: mat4x4f,
   cascades: array<mat4x4f, 4>,
@@ -110,15 +110,23 @@ struct Frame {
   weather: vec4f,    // 비, 밤(0~1), 별 밝기, 화면 반사 켜짐
   prevVP: mat4x4f,   // 지난 프레임 viewProj (화면 반사가 지난 그림을 읽을 때)
   weather2: vec4f,   // 눈
+  gi: vec4f,         // 복셀 상자 시작, 복셀 크기
+  gi2: vec4f,        // 상자 크기(m), 두 번째 튕김 세기
+  gi3: vec4f,        // 간접광 세기(0 = 끔), 가림 세기, 반사 세기
+  pmin: vec4f,       // 반사 탐침 상자 최소, w = 켜짐
+  pmax: vec4f,       // 상자 최대, w = 가장자리 섞임 폭(m)
+  pc: vec4f,         // 탐침 위치
 };
 struct Light { pos: vec4f, color: vec4f, dir: vec4f, extra: vec4f };
+`;
+const FRAME = FRAME_T + /* wgsl */`
 @group(0) @binding(0) var<uniform> F: Frame;
 @group(0) @binding(1) var<storage, read> lights: array<Light>;
 @group(0) @binding(2) var tShadow: texture_depth_2d_array;
 @group(0) @binding(3) var sShadow: sampler_comparison;
 @group(0) @binding(4) var tEnv: texture_cube<f32>;
 @group(0) @binding(5) var tIrr: texture_cube<f32>;
-@group(0) @binding(6) var tBrdf: texture_2d<f32>;
+@group(0) @binding(6) var tProbe: texture_cube<f32>; // 반사 탐침(상자 안 주변 모습)
 @group(0) @binding(7) var sLin: sampler;
 @group(0) @binding(8) var tAO: texture_2d<f32>; // 화면 구석 그늘(반 크기)
 @group(0) @binding(9) var tNoise: texture_3d<f32>;
@@ -128,6 +136,7 @@ struct Light { pos: vec4f, color: vec4f, dir: vec4f, extra: vec4f };
 @group(0) @binding(13) var tPrev: texture_2d<f32>; // 지난 프레임 HDR 그림
 @group(0) @binding(14) var<storage, read> lsMat: array<mat4x4f>; // 전구·원뿔 그림자 행렬
 @group(0) @binding(15) var tLS: texture_depth_2d_array;
+@group(0) @binding(16) var tGI: texture_3d<f32>; // 복셀 간접광
 const PI = 3.14159265;
 `;
 
@@ -238,8 +247,11 @@ struct EnvU { sun: vec4f, p: vec4f, c: vec4f, sc: vec4f }; // p: 면, 거칠기,
 @group(0) @binding(2) var sSrc: sampler;
 @group(0) @binding(3) var tNoise: texture_3d<f32>;
 @group(0) @binding(4) var sRep: sampler;
+@group(0) @binding(5) var tHdr: texture_2d<f32>; // 360° 하늘 사진
 ${ATMO}
 ${CLOUD}
+fn equiUV(d: vec3f, rot: f32) -> vec2f { return vec2f(fract(atan2(d.z, d.x) / 6.2831853 + .5 - rot / 6.2831853), acos(clamp(d.y, -1., 1.)) / 3.14159265); }
+@fragment fn fsHdri(q: QOut) -> @location(0) vec4f { let d = faceDir(u32(E.p.x), q.uv); return vec4f(textureSampleLevel(tHdr, sSrc, equiUV(d, E.c.x), E.p.y).rgb * E.p.w, 1.); }
 @fragment fn fsSky(q: QOut) -> @location(0) vec4f { let d = faceDir(u32(E.p.x), q.uv); return vec4f(atmosphere(d, E.sun.xyz, E.sun.w) * E.p.w, 1.); }
 // 구름 낀 하늘(빛 계산용): 맑은 하늘 + 구름
 @fragment fn fsCloudy(q: QOut) -> @location(0) vec4f { let d = faceDir(u32(E.p.x), q.uv); let sky = textureSampleLevel(tSrc, sSrc, d, E.p.y).rgb;
@@ -273,6 +285,28 @@ fn ggxH(u: vec2f, a: f32) -> vec3f { let ph = 2. * PI * u.x; let ct = sqrt((1. -
 
 
 // 물체: 정점 → PBR 조명
+// MESH 셰이더에 넣는 원뿔 따라가기
+const GI_TRACE = /* wgsl */`
+fn giCone(p: vec3f, d: vec3f, ap: f32, maxT: f32) -> vec4f {
+  let vox = F.gi.w; var c = vec3f(0.); var a = 0.; var t = vox;
+  for (var i = 0; i < 14; i++) { let diam = max(vox, 2. * ap * t); let q = (p + d * t - F.gi.xyz) / F.gi2.xyz;
+    if (any(q < vec3f(0.)) || any(q > vec3f(1.)) || t > maxT) { break; }
+    let lod = log2(diam / vox); let s = textureSampleLevel(tGI, sLin, q, lod);
+    let m = exp2(clamp(lod, 0., 3.)); let sa = min(s.a * m, 1.); // 얇은 면이 큰 칸에서 묽어지는 것을 되돌린다
+    c += (1. - a) * s.rgb * (m * sa / max(s.a * m, 1e-4)); a += (1. - a) * sa; if (a > .95) { break; } t += diam * .7; }
+  return vec4f(c, a); }
+fn giBasis(n: vec3f) -> mat3x3f { let up = select(vec3f(1., 0., 0.), vec3f(0., 1., 0.), abs(n.y) < .999); let t = normalize(cross(up, n)); return mat3x3f(t, cross(n, t), n); }
+// 확산 간접광(복사휘도로) + 가림 정도
+fn giDiffuse(wp: vec3f, N: vec3f, ng: vec3f) -> vec4f {
+  let p = wp + ng * F.gi.w * 1.2; let B = giBasis(N); var r = giCone(p, N, .577, 14.) * .25;
+  for (var i = 0; i < 5; i++) { let ph = f32(i) * 1.2566; let d = B * vec3f(cos(ph) * .866, sin(ph) * .866, .5); r += giCone(p, d, .577, 14.) * .15; }
+  let q = (wp - F.gi.xyz) / F.gi2.xyz; let e = min(min(q, 1. - q), vec3f(1.)); let fade = smoothstep(0., .08, min(e.x, min(e.y, e.z)));
+  return r * fade; }
+fn giSpec(wp: vec3f, R: vec3f, ng: vec3f, rough: f32) -> vec4f {
+  let q = (wp - F.gi.xyz) / F.gi2.xyz; let e = min(min(q, 1. - q), vec3f(1.)); let fade = smoothstep(0., .08, min(e.x, min(e.y, e.z)));
+  return giCone(wp + ng * F.gi.w * 1.2, R, max(.08, rough * .9), 24.) * fade; }
+`;
+
 const MESH = (o) => FRAME + CLOUD + /* wgsl */`
 struct Mat { base: vec4f, emissive: vec4f, p: vec4f, uv: vec4f }; // p: 금속, 거칠기, 법선 세기, 가림 세기 / emissive.w: 알파 잘림
 @group(1) @binding(0) var<uniform> M: Mat;
@@ -285,14 +319,21 @@ struct Mat { base: vec4f, emissive: vec4f, p: vec4f, uv: vec4f }; // p: 금속, 
 struct Obj { model: mat4x4f, normal: mat4x4f };
 @group(2) @binding(0) var<uniform> O: Obj;
 @group(2) @binding(1) var<storage, read> joints: array<mat4x4f>;
-struct VIn { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) t: vec4f, @location(4) c: vec4f,${o.skin ? ' @location(5) j: vec4u, @location(6) w: vec4f,' : ''} };
+struct VIn { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) t: vec4f, @location(4) c: vec4f,${o.skin ? ' @location(5) j: vec4u, @location(6) w: vec4f,' : ''} @builtin(instance_index) ii: u32 };
 struct VOut { @builtin(position) pos: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) t: vec4f, @location(4) c: vec4f };
 @vertex fn vs(v: VIn) -> VOut {
   var m = O.model; var nm = mat3x3f(O.normal[0].xyz, O.normal[1].xyz, O.normal[2].xyz);
+  ${o.inst ? 'let im = joints[v.ii]; m = m * im; nm = nm * mat3x3f(im[0].xyz, im[1].xyz, im[2].xyz);' : ''}
   ${o.skin ? 'let s = joints[v.j.x] * v.w.x + joints[v.j.y] * v.w.y + joints[v.j.z] * v.w.z + joints[v.j.w] * v.w.w; m = m * s; nm = nm * mat3x3f(s[0].xyz, s[1].xyz, s[2].xyz);' : ''}
-  let wp = m * vec4f(v.p, 1.); var o: VOut; o.wp = wp.xyz; o.n = nm * v.n; o.t = vec4f(mat3x3f(m[0].xyz, m[1].xyz, m[2].xyz) * v.t.xyz, v.t.w); o.uv = v.uv * M.uv.xy; o.c = v.c;
+  var wp = m * vec4f(v.p, 1.);
+  if (M.uv.w > 0.) { // 바람: 뿌리(제 좌표 y=0)는 그대로, 위로 갈수록 크게 흔들린다. 자리마다 박자가 다르다
+    let h = max(v.p.y, 0.); let ph = dot(m[3].xz, vec2f(.37, .23)) + v.p.x * 1.3 + v.p.z * .9; let t = F.eye.w; let st = 1. + F.weather.x * 1.5;
+    let sway = (sin(t * 1.6 + ph) * .55 + sin(t * 3.3 + ph * 1.7) * .25 + .35 + sin(t * .4 + ph * .2) * .3) * st;
+    wp = vec4f(wp.xyz + vec3f(.9, 0., .45) * (M.uv.w * h * h * sway), wp.w); }
+  var o: VOut; o.wp = wp.xyz; o.n = nm * v.n; o.t = vec4f(mat3x3f(m[0].xyz, m[1].xyz, m[2].xyz) * v.t.xyz, v.t.w); o.uv = v.uv * M.uv.xy; o.c = v.c;
   o.pos = F.viewProj * wp; return o;
 }
+fn envBRDF(nv: f32, r: f32) -> vec2f { let rr = r * vec4f(-1., -.0275, -.572, .022) + vec4f(1., .0425, 1.04, -.04); let a = min(rr.x * rr.x, exp2(-9.28 * nv)) * rr.x + rr.y; return vec2f(-1.04, 1.04) * a + rr.zw; }
 fn D_GGX(nh: f32, a: f32) -> f32 { let a2 = a * a; let d = nh * nh * (a2 - 1.) + 1.; return a2 / (PI * d * d); }
 fn V_Smith(nv: f32, nl: f32, a: f32) -> f32 { let a2 = a * a; return .5 / (nl * sqrt(nv * nv * (1. - a2) + a2) + nv * sqrt(nl * nl * (1. - a2) + a2) + 1e-5); }
 fn F_Schlick(f0: vec3f, vh: f32) -> vec3f { return f0 + (1. - f0) * pow(1. - vh, 5.); }
@@ -304,6 +345,15 @@ fn ripple(p: vec2f) -> vec3f { var g = vec2f(0.); let t = F.eye.w;
     let w = sin((r - R) * 45.) * (1. - ph) * smoothstep(.12, 0., abs(r - R)); g += d / max(r, 1e-3) * w; }
   return vec3f(-g.x, 0., -g.y) * .35; }
 // 해 그림자: 거리별 단계 중 알맞은 것을 골라 3×3 비교 표본
+${GI_TRACE}
+// 접촉 그림자: 그림자 지도가 놓치는 작은 틈(물체가 땅에 닿는 곳, 주름)을 화면 깊이로 짧게 따라가 찾는다
+fn contactShadow(wp: vec3f, L: vec3f, len: f32, jit: f32) -> f32 {
+  let dim = textureDimensions(tSceneD); if (dim.x < 2u) { return 1.; }
+  for (var i = 0; i < 12; i++) { let p = wp + L * len * (f32(i) + jit) / 12.; let c = F.viewProj * vec4f(p, 1.); if (c.w <= 0.) { return 1.; }
+    let uv = vec2f(c.x / c.w * .5 + .5, .5 - c.y / c.w * .5); if (any(uv < vec2f(0.)) || any(uv > vec2f(1.))) { return 1.; }
+    let ds = textureLoad(tSceneD, vec2i(uv * vec2f(dim)), 0); let sl = F.texels.w / max(ds, 1e-7); let dz = c.w - sl;
+    if (dz > .02 * c.w * .01 + .01 && dz < .25) { return f32(i) / 12. * .5; } }
+  return 1.; }
 fn sunShadow(wp: vec3f, ng: vec3f, vd: f32) -> f32 {
   var c = 0u; for (var i = 0u; i < F.counts.y - 1u; i++) { if (vd > F.splits[i]) { c = i + 1u; } }
   if (vd > F.splits[F.counts.y - 1u]) { return 1.; }
@@ -366,13 +416,21 @@ fn fogApply(c: vec3f, wp: vec3f, alpha: f32) -> vec3f {
 }
 @fragment fn fs(v: VOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
   if (dot(v.wp, F.clip.xyz) + F.clip.w < 0.) { discard; }
-  let base = M.base * v.c * textureSample(tBase, sMat, v.uv);
+  // 시차: 높이 지도를 따라 보는 방향으로 파고들어 무늬 좌표를 옮긴다(가까울 때만)
+  var uv = v.uv; let gx = dpdx(v.uv); let gy = dpdy(v.uv);
+  if (M.uv.z > 0.) { let n0 = normalize(v.n) * select(-1., 1., ff); var T0 = v.t.xyz - n0 * dot(n0, v.t.xyz); let tl0 = length(T0); let dist = distance(F.eye.xyz, v.wp);
+    if (tl0 > 1e-5 && dist < 25.) { T0 = T0 / tl0; let B0 = cross(n0, T0) * select(1., -1., v.t.w < 0.); let Vw = (F.eye.xyz - v.wp) / dist; let vt = vec3f(dot(Vw, T0), dot(Vw, B0), dot(Vw, n0));
+      let fade = 1. - smoothstep(15., 25., dist); let n = mix(32., 8., abs(vt.z)); let st = 1. / n; let duv = vec2f(vt.x, -vt.y) / max(vt.z, .2) * M.uv.z * fade * st;
+      var d = 0.; var h = 1. - textureSampleGrad(tOcc, sMat, uv, gx, gy).r; var ph = h; var puv = uv;
+      for (var i = 0; i < 32; i++) { if (d >= h || f32(i) >= n) { break; } puv = uv; ph = h; uv -= duv; d += st; h = 1. - textureSampleGrad(tOcc, sMat, uv, gx, gy).r; }
+      let a = h - d; let b = ph - (d - st); let w = a / min(a - b, -1e-5); uv = mix(uv, puv, clamp(w, 0., 1.)); } }
+  let base = M.base * v.c * textureSampleGrad(tBase, sMat, uv, gx, gy);
   ${o.mask ? 'if (base.a < M.emissive.w) { discard; }' : ''}
-  let mr = textureSample(tMR, sMat, v.uv); var metal = M.p.x * mr.b; var rough = M.p.y * mr.g;
+  let mr = textureSampleGrad(tMR, sMat, uv, gx, gy); var metal = M.p.x * mr.b; var rough = M.p.y * mr.g;
   var ng = normalize(v.n); if (!ff) { ng = -ng; }
-  let tn = textureSample(tNrm, sMat, v.uv).xyz * 2. - 1.; var T = v.t.xyz - ng * dot(ng, v.t.xyz); let tl = length(T);
+  let tn = textureSampleGrad(tNrm, sMat, uv, gx, gy).xyz * 2. - 1.; var T = v.t.xyz - ng * dot(ng, v.t.xyz); let tl = length(T);
   var N = ng; if (tl > 1e-5) { T = T / tl; let B = cross(ng, T) * select(1., -1., v.t.w < 0.); N = normalize(T * tn.x * M.p.z + B * tn.y * M.p.z + ng * tn.z); }
-  var ao = 1. + M.p.w * (textureSample(tOcc, sMat, v.uv).r - 1.);
+  var ao = 1.; if (M.uv.z <= 0.) { ao = 1. + M.p.w * (textureSampleGrad(tOcc, sMat, uv, gx, gy).r - 1.); }
   // 비: 위를 향한 면이 젖어 어둡고 매끈해지며, 움푹한 곳엔 웅덩이와 빗방울 물결
   var albedo = base.rgb;
   if (F.weather.x > .001) { let rain = F.weather.x; let up = smoothstep(.5, .92, ng.y); let wet = rain * mix(.55, 1., up);
@@ -384,7 +442,7 @@ fn fogApply(c: vec3f, wp: vec3f, alpha: f32) -> vec3f {
     let cover = smoothstep(.15, .45, ng.y * sn * 1.6 + (sp - .5) * .5 * (1. - sn)) * smoothstep(.1, .5, ng.y);
     albedo = mix(albedo, vec3f(.92, .94, .97), cover); rough = mix(rough, .75, cover); metal = mix(metal, 0., cover); N = normalize(mix(N, ng, cover * .85)); ao = mix(ao, 1., cover * .5); }
   ${o.blend ? '' : 'let sao = textureSampleLevel(tAO, sLin, v.pos.xy * F.screen.zw, 0.).r; ao = min(ao, sao);'}
-  let emi = M.emissive.rgb * textureSample(tEmi, sMat, v.uv).rgb;
+  let emi = M.emissive.rgb * textureSampleGrad(tEmi, sMat, uv, gx, gy).rgb;
   // 거칠기 하한: 화면에서 법선이 빨리 바뀌는 곳은 반짝임이 깨지지 않게 넓힌다
   let dn = fwidth(N); rough = clamp(sqrt(rough * rough * rough * rough + min(.18, 2. * dot(dn, dn))) , .045, 1.); rough = sqrt(rough);
   let a = rough * rough;
@@ -394,7 +452,8 @@ fn fogApply(c: vec3f, wp: vec3f, alpha: f32) -> vec3f {
   // 해
   let Ls = F.sunDir.xyz; let nls = dot(N, Ls);
   if (nls > 0. && F.sunColor.r + F.sunColor.g > 0.) {
-    let vd = -(F.view * vec4f(v.wp, 1.)).z; let sh = sunShadow(v.wp, ng, vd) * smoothstep(-.05, .05, dot(ng, Ls)) * cloudShadow(v.wp);
+    let vd = -(F.view * vec4f(v.wp, 1.)).z; var sh = sunShadow(v.wp, ng, vd) * smoothstep(-.05, .05, dot(ng, Ls)) * cloudShadow(v.wp);
+    if (sh > .01 && vd < 25.) { sh *= mix(contactShadow(v.wp + ng * .015, Ls, .35, ign(v.pos.xy + F.eye.w * 37.)), 1., smoothstep(15., 25., vd)); }
     let H = normalize(V + Ls); let Fr = F_Schlick(f0, max(dot(V, H), 0.));
     col += F.sunColor.rgb * nls * sh * (dif * (1. - Fr) / PI + D_GGX(max(dot(N, H), 0.), a) * V_Smith(nv, nls, a) * Fr);
   }
@@ -409,10 +468,18 @@ fn fogApply(c: vec3f, wp: vec3f, alpha: f32) -> vec3f {
     col += l.color.rgb * att * nl * (dif * (1. - Fr) / PI + D_GGX(max(dot(N, H), 0.), a) * V_Smith(nv, nl, a) * Fr);
   }
   // 하늘에서 오는 빛 (확산 + 반사, 여러 번 튕김 보정)
-  let R = reflect(-V, N); let lut = textureSampleLevel(tBrdf, sLin, vec2f(nv, rough), 0.).rg;
+  let R = reflect(-V, N); let lut = envBRDF(nv, rough);
   var spec = textureSampleLevel(tEnv, sLin, R, rough * (F.fog.w - 1.)).rgb;
+  if (F.pmin.w > .5) { // 반사 탐침: 상자 벽에 부딪히는 자리로 방향을 고쳐 읽는다
+    let f1 = (F.pmax.xyz - v.wp) / R; let f2 = (F.pmin.xyz - v.wp) / R; let fm = max(f1, f2); let t = min(fm.x, min(fm.y, fm.z));
+    let e = min(v.wp - F.pmin.xyz, F.pmax.xyz - v.wp); let wgt = clamp(min(e.x, min(e.y, e.z)) / F.pmax.w, 0., 1.);
+    if (wgt > 0.) { let pr = textureSampleLevel(tProbe, sLin, v.wp + R * t - F.pc.xyz, rough * (F.fog.w - 1.)).rgb; spec = mix(spec, pr, wgt); } }
+  if (F.gi3.x > 0. && F.gi3.z > 0. && rough > .18) { let gs = giSpec(v.wp, R, ng, rough); spec = spec * (1. - gs.a) + gs.rgb * F.gi3.z; }
   if (F.weather.w > .5 && F.cloud2.y < .5 && rough < .5) { let sr = ssr(v.wp + ng * .03, R, ign(v.pos.xy + F.eye.w * 60.)); spec = mix(spec, sr.rgb, sr.a * smoothstep(.5, .3, rough)); }
-  let irr = textureSampleLevel(tIrr, sLin, N, 0.).rgb;
+  var irr = textureSampleLevel(tIrr, sLin, N, 0.).rgb;
+  if (F.gi3.x > 0.) { let g = giDiffuse(v.wp, N, ng); irr = irr * (1. - g.a * F.gi3.y) + g.rgb * F.gi3.x; }
+  if (F.gi3.w > 8.5) { let g = giDiffuse(v.wp, N, ng); return vec4f(g.rgb * (F.gi3.w - 9.), 1.); }
+  if (F.gi3.w > 1.5) { let q = (v.wp - ng * F.gi.w * .5 - F.gi.xyz) / F.gi2.xyz; let raw = textureSampleLevel(tGI, sLin, q, F.gi3.w - 2.); ${o.blend ? 'return vec4f(raw.rgb, 1.);' : 'return vec4f(raw.rgb + vec3f(0., 0., raw.a * .02), 1.);'} }
   let Fss = f0 * lut.x + lut.y; let Ems = 1. - (lut.x + lut.y); let Favg = f0 + (1. - f0) / 21.; let Fms = Fss * Favg / (1. - Ems * Favg);
   let horizon = min(1. + dot(R, ng), 1.); // 표면 아래로 꺾인 반사는 가린다
   col += (Fss * spec * horizon * horizon + (Fms * Ems + dif * (1. - Fss - Fms * Ems)) * irr) * ao;
@@ -431,9 +498,9 @@ struct Mat { base: vec4f, emissive: vec4f, p: vec4f, uv: vec4f };
 struct Obj { model: mat4x4f, normal: mat4x4f };
 @group(2) @binding(0) var<uniform> O: Obj;
 @group(2) @binding(1) var<storage, read> joints: array<mat4x4f>;
-struct VIn { @location(0) p: vec3f, @location(2) uv: vec2f, ${o.skin ? '@location(5) j: vec4u, @location(6) w: vec4f,' : ''} };
+struct VIn { @location(0) p: vec3f, @location(2) uv: vec2f, ${o.skin ? '@location(5) j: vec4u, @location(6) w: vec4f,' : ''} @builtin(instance_index) ii: u32 };
 struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
-@vertex fn vs(v: VIn) -> VOut { var m = O.model; ${o.skin ? 'm = m * (joints[v.j.x] * v.w.x + joints[v.j.y] * v.w.y + joints[v.j.z] * v.w.z + joints[v.j.w] * v.w.w);' : ''}
+@vertex fn vs(v: VIn) -> VOut { var m = O.model; ${o.inst ? 'm = m * joints[v.ii];' : ''} ${o.skin ? 'm = m * (joints[v.j.x] * v.w.x + joints[v.j.y] * v.w.y + joints[v.j.z] * v.w.z + joints[v.j.w] * v.w.w);' : ''}
   var o: VOut; o.pos = SVP * m * vec4f(v.p, 1.); o.pos.z = max(o.pos.z, 0.); o.uv = v.uv * M.uv.xy; return o; }
 @fragment fn fs(v: VOut) { if (M.base.a * textureSample(tBase, sMat, v.uv).a < M.emissive.w) { discard; } }
 `;
@@ -446,6 +513,8 @@ struct CU { prevVP: mat4x4f, p: vec4f }; // p: 프레임 번호, 지난 것 쓸�
 @group(1) @binding(0) var tHist: texture_2d<f32>;
 @group(1) @binding(1) var<uniform> C: CU;
 @group(1) @binding(2) var tCl: texture_2d<f32>;
+@group(1) @binding(3) var tHdr: texture_2d<f32>; // 360° 하늘 사진(C.p.z = 밝기, C.p.w = 돌림)
+fn equiUV(d: vec3f, rot: f32) -> vec2f { return vec2f(fract(atan2(d.z, d.x) / 6.2831853 + .5 - rot / 6.2831853), acos(clamp(d.y, -1., 1.)) / 3.14159265); }
 @fragment fn fsCloud(q: QOut) -> @location(0) vec4f {
   let d = viewDir(q.uv); let amb = textureSampleLevel(tClear, sLin, vec3f(0., 1., 0.), 5.).rgb * 1.6;
   let jit = fract(fract(52.9829189 * fract(dot(floor(q.pos.xy), vec2f(.06711056, .00583715)))) + C.p.x * .618034);
@@ -465,6 +534,7 @@ struct CU { prevVP: mat4x4f, p: vec4f }; // p: 프레임 번호, 지난 것 쓸�
     let star = smoothstep(.12, 0., length(f)) * step(.985, h) * (h - .985) * 66.; col += vec3f(.8, .85, 1.) * star * F.weather.z * smoothstep(0., .15, d.y); } // 별
   if (F.cloud2.y > .5) { col = textureSampleLevel(tEnv, sLin, d, 0.).rgb + F.sunColor.rgb * disk * 3000. * smoothstep(-.01, .02, d.y); } // 거울 화면: 구름 낀 환경 지도
   else { let cl = textureSampleLevel(tCl, sLin, q.uv, 0.); col = col * cl.a + cl.rgb; }
+  if (C.p.z > 0.) { col = textureSampleLevel(tHdr, sLin, equiUV(d, C.p.w), 0.).rgb * C.p.z; return vec4f(col, 1.); }
   // 지평선 아래와 안개
   let fogc = textureSampleLevel(tEnv, sLin, vec3f(d.x, .05, d.z), F.fog.w - 1.).rgb; col = mix(col, fogc, smoothstep(.0, -.1, d.y) * .8);
   return vec4f(col, 1.);
@@ -475,6 +545,8 @@ const POST = FULLSCREEN + /* wgsl */`
 @group(0) @binding(0) var tIn: texture_2d<f32>;
 @group(0) @binding(1) var sIn: sampler;
 @group(0) @binding(2) var<uniform> P: vec4f; // 첫 단계 여부, 번짐 세기, 노출, 시간
+struct Grade { a: vec4f, lift: vec4f, gain: vec4f }; // a: 색온도, 색조, 채도, 대비 / lift.w: 가장자리 어둡게 / gain.w: 필름 알갱이
+@group(0) @binding(5) var<uniform> GR: Grade;
 fn karis(c: vec3f) -> f32 { return 1. / (1. + dot(c, vec3f(.2126, .7152, .0722))); }
 @fragment fn fsDown(q: QOut) -> @location(0) vec4f {
   let t = 1. / vec2f(textureDimensions(tIn)); let uv = q.uv;
@@ -508,7 +580,13 @@ fn agx(c0: vec3f) -> vec3f {
 fn srgb(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1. / 2.4)) - .055, c * 12.92, c <= vec3f(.0031308)); }
 @fragment fn fsFinal(q: QOut) -> @location(0) vec4f {
   let hdr = textureSampleLevel(tIn, sIn, q.uv, 0.).rgb; let bl = textureSampleLevel(tBloom, sIn, q.uv, 0.).rgb;
-  var c = mix(hdr, bl, P.y) * P.z * EXPO[1]; c = agx(c);
+  let wb = vec3f(1. + GR.a.x * .12, 1. - GR.a.y * .08, 1. - GR.a.x * .12); // 색온도·색조(밝기는 그대로)
+  var c = mix(hdr, bl, P.y) * P.z * EXPO[1] * wb / dot(wb, vec3f(.2126, .7152, .0722)); c = agx(c);
+  // 색 보정: 채도 → 대비(가운데 회색 기준) → 어두운 곳·밝은 곳 색 → 가장자리
+  let l = dot(c, vec3f(.2126, .7152, .0722)); c = max(mix(vec3f(l), c, GR.a.z), vec3f(0.));
+  c = .18 * pow(c / .18, vec3f(GR.a.w)); c = c * GR.gain.rgb + GR.lift.rgb * (1. - clamp(c, vec3f(0.), vec3f(1.)));
+  let vq = (q.uv - .5) * vec2f(1., .8); c *= mix(1., smoothstep(.75, .1, length(vq)), GR.lift.w);
+  let gn = fract(sin(dot(q.pos.xy + fract(P.w * 7.1) * 97., vec2f(12.9898, 78.233))) * 43758.5453) - .5; c *= 1. + gn * GR.gain.w;
   let n = fract(52.9829189 * fract(dot(q.pos.xy, vec2f(.06711056, .00583715)))) - .5; // 띠 무늬 방지
   return vec4f(srgb(clamp(c, vec3f(0.), vec3f(1.))) + n / 255., 1.);
 }
@@ -592,7 +670,7 @@ fn lin(d: f32) -> f32 { return F.texels.w / max(d, 1e-7); }
   let s0 = vec3f(uv * .045 + vec2f(t * .011, t * .006), t * .01); let s1 = vec3f(uv * .11 - vec2f(t * .02, -t * .013), t * .02 + .5);
   let h0 = textureSampleLevel(tNoise, sRep, s0, 0.).b; let hx0 = textureSampleLevel(tNoise, sRep, s0 + vec3f(.004, 0., 0.), 0.).b; let hz0 = textureSampleLevel(tNoise, sRep, s0 + vec3f(0., .004, 0.), 0.).b;
   let h1 = textureSampleLevel(tNoise, sRep, s1, 0.).b; let hx1 = textureSampleLevel(tNoise, sRep, s1 + vec3f(.004, 0., 0.), 0.).b; let hz1 = textureSampleLevel(tNoise, sRep, s1 + vec3f(0., .004, 0.), 0.).b;
-  let fade = exp(-dist * .012); let gx = ((hx0 - h0) * 1.3 + (hx1 - h1) * .9) * 9. * fade; let gz = ((hz0 - h0) * 1.3 + (hz1 - h1) * .9) * 9. * fade;
+  let fade = exp(-dist * .012); let gx = ((hx0 - h0) * 1.3 + (hx1 - h1) * .9) * 9. * fade * WU.deep.w; let gz = ((hz0 - h0) * 1.3 + (hz1 - h1) * .9) * 9. * fade * WU.deep.w;
   var N = normalize(v.n + vec3f(-gx, 0., -gz)); if (dot(N, V) < .02) { N = normalize(N + V * (.02 - dot(N, V))); }
   let nv = max(dot(N, V), 1e-3); let Fr = .02 + .98 * pow(1. - nv, 5.);
   let R = reflect(-V, N); let rough = mix(.02, .12, 1. - fade);
@@ -721,12 +799,230 @@ struct O { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) a:
   return vec4f(c * m, select(m, 0., r.extra.x > .5)); }
 `;
 
+// TAA: 지난 프레임 그림을 지금 자리로 옮겨 와 섞는다(주변 색 범위로 잘라 잔상을 막는다)
+const TAA = FULLSCREEN + /* wgsl */`
+struct TU { ivp: mat4x4f, pvp: mat4x4f, p: vec4f }; // p: 지금 섞는 비율, 움직임에 따른 비율, 선명하게
+@group(0) @binding(0) var tCur: texture_2d<f32>;
+@group(0) @binding(1) var tHist: texture_2d<f32>;
+@group(0) @binding(2) var tD: texture_depth_2d;
+@group(0) @binding(3) var sL: sampler;
+@group(0) @binding(4) var<uniform> T: TU;
+fn tm(c: vec3f) -> vec3f { return c / (1. + max(c.r, max(c.g, c.b))); }
+fn itm(c: vec3f) -> vec3f { return c / max(1. - max(c.r, max(c.g, c.b)), 1e-4); }
+fn ycc(c: vec3f) -> vec3f { return vec3f(c.r * .25 + c.g * .5 + c.b * .25, c.r * .5 - c.b * .5, -c.r * .25 + c.g * .5 - c.b * .25); }
+fn rgbc(y: vec3f) -> vec3f { return vec3f(y.x + y.y - y.z, y.x + y.z, y.x - y.y - y.z); }
+// Catmull-Rom 5번 읽기(흐려지지 않게)
+fn histCR(uv: vec2f, sz: vec2f) -> vec3f {
+  let sp = uv * sz; let tp = floor(sp - .5) + .5; let f = sp - tp; let f2 = f * f; let f3 = f2 * f;
+  let w0 = f2 - .5 * (f3 + f); let w1 = 1.5 * f3 - 2.5 * f2 + 1.; let w3 = .5 * (f3 - f2); let w2 = 1. - w0 - w1 - w3;
+  let s0 = (tp - 1.) / sz; let s3 = (tp + 2.) / sz; let w12 = w1 + w2; let s12 = (tp + w2 / w12) / sz;
+  var r = textureSampleLevel(tHist, sL, vec2f(s12.x, s0.y), 0.).rgb * (w12.x * w0.y) + textureSampleLevel(tHist, sL, vec2f(s0.x, s12.y), 0.).rgb * (w0.x * w12.y)
+    + textureSampleLevel(tHist, sL, s12, 0.).rgb * (w12.x * w12.y) + textureSampleLevel(tHist, sL, vec2f(s3.x, s12.y), 0.).rgb * (w3.x * w12.y) + textureSampleLevel(tHist, sL, vec2f(s12.x, s3.y), 0.).rgb * (w12.x * w3.y);
+  let wt = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y; return max(r / wt, vec3f(0.)); }
+@fragment fn fs(q: QOut) -> @location(0) vec4f {
+  let dim = vec2i(textureDimensions(tCur)); let sz = vec2f(dim); let px = vec2i(q.pos.xy);
+  let cur = textureLoad(tCur, px, 0).rgb; var m1 = vec3f(0.); var m2 = vec3f(0.); var dmax = 0.; var dpx = px;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let pp = clamp(px + vec2i(x, y), vec2i(0), dim - 1);
+    let c = ycc(tm(textureLoad(tCur, pp, 0).rgb)); m1 += c; m2 += c * c; let dd = textureLoad(tD, pp, 0); if (dd > dmax) { dmax = dd; dpx = pp; } } }
+  let mean = m1 / 9.; let sd = sqrt(max(m2 / 9. - mean * mean, vec3f(0.))); let mn = mean - sd * 1.25; let mx = mean + sd * 1.25;
+  // 가장 가까운 이웃 깊이로 지난 자리 찾기
+  let uvd = (vec2f(dpx) + .5) / sz; let wpos = T.ivp * vec4f(uvd.x * 2. - 1., 1. - uvd.y * 2., dmax, 1.); let pc = T.pvp * wpos;
+  if (pc.w <= 1e-6 && wpos.w > 1e-6) { return vec4f(cur, 1.); }
+  let mot = vec2f(pc.x / pc.w * .5 + .5, .5 - pc.y / pc.w * .5) - uvd; let puv = q.uv + mot;
+  if (any(puv < vec2f(0.)) || any(puv > vec2f(1.))) { return vec4f(cur, 1.); }
+  let h = ycc(tm(histCR(puv, sz))); let hc = clamp(h, mn, mx);
+  let speed = length(mot * sz); let a = mix(T.p.x, T.p.y, clamp(speed / 8., 0., 1.));
+  let o = mix(rgbc(hc), tm(cur), a); return vec4f(itm(max(o, vec3f(0.))), 1.); }
+`;
+
+// 움직임 흐림·피사계 심도(초점 밖 흐림)
+const CINE = FULLSCREEN + /* wgsl */`
+struct CU { ivp: mat4x4f, pvp: mat4x4f, p: vec4f, q: vec4f }; // p: 초점 거리(<0 자동), 조리개(최대 흐림 px), 움직임 흐림 세기, near / q.x: 0 = 심도, 1 = 움직임
+@group(0) @binding(0) var tCur: texture_2d<f32>;
+@group(0) @binding(1) var tD: texture_depth_2d;
+@group(0) @binding(2) var sL: sampler;
+@group(0) @binding(3) var<uniform> C: CU;
+fn linD(px: vec2i) -> f32 { return C.p.w / max(textureLoad(tD, px, 0), 1e-7); }
+fn coc(l: f32, f: f32) -> f32 { return clamp(C.p.y * abs(1. - f / l), 0., C.p.y); }
+@fragment fn fs(q: QOut) -> @location(0) vec4f {
+  let dim = vec2i(textureDimensions(tCur)); let sz = vec2f(dim); let px = vec2i(q.pos.xy); let cur = textureLoad(tCur, px, 0).rgb;
+  if (C.q.x < .5) { // 심도: 둘레를 나선으로 읽되, 그 점의 흐림 반지름이 닿는 것만 섞는다
+    var f = C.p.x; if (f < 0.) { var s = 0.; for (var i = -2; i <= 2; i++) { for (var j = -2; j <= 2; j++) { s += min(linD(dim / 2 + vec2i(i, j) * 6), 500.); } } f = s / 25.; }
+    let l0 = linD(px); let c0 = coc(l0, f); if (c0 < .5) { return vec4f(cur, 1.); }
+    var acc = cur; var wsum = 1.;
+    for (var i = 0; i < 32; i++) { let r = c0 * sqrt((f32(i) + .5) / 32.); let a = f32(i) * 2.39996; let o = vec2f(cos(a), sin(a)) * r;
+      let sp = clamp(px + vec2i(o), vec2i(0), dim - 1); let ls = linD(sp); let cs = coc(ls, f);
+      let w = select(clamp(cs - r + 1., 0., 1.), 1., ls > l0 - .2 || cs >= c0); // 뒤쪽 것은 내 흐림만큼, 앞쪽 것은 자기 흐림만큼
+      acc += textureLoad(tCur, sp, 0).rgb * w; wsum += w; }
+    return vec4f(acc / wsum, 1.); }
+  // 움직임 흐림: 카메라가 움직인 만큼 지난 자리 쪽으로 늘인다
+  let d = textureLoad(tD, px, 0); let wpos = C.ivp * vec4f(q.uv.x * 2. - 1., 1. - q.uv.y * 2., d, 1.); let pc = C.pvp * wpos;
+  if (pc.w <= 1e-6 && wpos.w > 1e-6) { return vec4f(cur, 1.); }
+  var v = (vec2f(pc.x / pc.w * .5 + .5, .5 - pc.y / pc.w * .5) - q.uv) * C.p.z; let vl = length(v * sz); if (vl < .5) { return vec4f(cur, 1.); }
+  v = v * min(1., 40. / vl); var acc = vec3f(0.); let jit = fract(52.9829189 * fract(dot(q.pos.xy, vec2f(.06711056, .00583715))));
+  for (var i = 0; i < 10; i++) { let t = (f32(i) + jit) / 10. - .5; acc += textureSampleLevel(tCur, sL, q.uv + v * t, 0.).rgb; }
+  return vec4f(acc / 10., 1.); }
+`;
+
+// ---- gi.js ----
+// 복셀 간접광(VXGI 간이판)
+// 1) 장면을 세 방향으로 그려 복셀(색·빛남·법선)에 적는다 — 물체가 움직이거나 상자가 카메라를 따라 옮겨질 때만
+// 2) 복셀마다 해·전구 빛을 받아 되비치는 빛(+스스로 빛남, +지난 프레임의 두 번째 튕김)을 계산하고 밉을 만든다
+// 3) MESH 셰이더가 표면에서 원뿔 여섯 개로 이 밉을 따라가며 간접광·가림을 모은다(giTrace)
+
+const VOX = /* wgsl */`
+struct VU { o: vec4f, s: vec4f, axis: vec4u }; // o: 상자 시작, 복셀 크기 / s: 상자 크기 / axis.x: 그리는 방향
+@group(0) @binding(0) var<uniform> U: VU;
+@group(0) @binding(1) var vAlb: texture_storage_3d<rgba8unorm, write>;
+@group(0) @binding(2) var vEmi: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(3) var vNrm: texture_storage_3d<rgba8unorm, write>;
+struct Mat { base: vec4f, emissive: vec4f, p: vec4f, uv: vec4f };
+@group(1) @binding(0) var<uniform> M: Mat;
+@group(1) @binding(1) var tBase: texture_2d<f32>;
+@group(1) @binding(4) var tEmi: texture_2d<f32>;
+@group(1) @binding(6) var sMat: sampler;
+struct Obj { model: mat4x4f, normal: mat4x4f };
+@group(2) @binding(0) var<uniform> O: Obj;
+struct VIn { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(4) c: vec4f };
+struct VOut { @builtin(position) pos: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) c: vec4f };
+@vertex fn vs(v: VIn) -> VOut { let wp = (O.model * vec4f(v.p, 1.)).xyz; let q = (wp - U.o.xyz) / U.s.xyz * 2. - 1.; var o: VOut;
+  if (U.axis.x == 0u) { o.pos = vec4f(q.z, q.y, .5, 1.); } else if (U.axis.x == 1u) { o.pos = vec4f(q.x, q.z, .5, 1.); } else { o.pos = vec4f(q.x, q.y, .5, 1.); }
+  o.wp = wp; o.n = (O.normal * vec4f(v.n, 0.)).xyz; o.uv = v.uv * M.uv.xy; o.c = v.c; return o; }
+@fragment fn fs(v: VOut) -> @location(0) vec4f {
+  let b = M.base * v.c * textureSampleLevel(tBase, sMat, v.uv, 2.); if (b.a < max(M.emissive.w, .3)) { discard; }
+  let c = vec3i(floor((v.wp - U.o.xyz) / U.o.w)); let dim = vec3i(textureDimensions(vAlb));
+  if (any(c < vec3i(0)) || any(c >= dim)) { discard; }
+  let e = M.emissive.rgb * textureSampleLevel(tEmi, sMat, v.uv, 2.).rgb;
+  textureStore(vAlb, c, vec4f(b.rgb, 1.)); textureStore(vEmi, c, vec4f(e, 1.)); textureStore(vNrm, c, vec4f(normalize(v.n) * .5 + .5, 1.));
+  return vec4f(0.); }
+`;
+
+const CLEAR = /* wgsl */`
+@group(0) @binding(0) var a: texture_storage_3d<rgba8unorm, write>;
+@group(0) @binding(1) var e: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(2) var n: texture_storage_3d<rgba8unorm, write>;
+@compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) { if (any(id >= textureDimensions(a))) { return; }
+  textureStore(a, id, vec4f(0.)); textureStore(e, id, vec4f(0.)); textureStore(n, id, vec4f(0.)); }
+`;
+
+// 복셀 빛: 해(복셀 사이로 그림자 광선), 전구(짧은 그림자 광선), 하늘(위로 트인 정도), 두 번째 튕김
+const LIGHT = FRAME_T + /* wgsl */`
+const PI = 3.14159265;
+@group(0) @binding(0) var<uniform> F: Frame;
+@group(0) @binding(1) var<storage, read> lights: array<Light>;
+@group(0) @binding(2) var tAlb: texture_3d<f32>;
+@group(0) @binding(3) var tEmi: texture_3d<f32>;
+@group(0) @binding(4) var tNrm: texture_3d<f32>;
+@group(0) @binding(5) var tBounce: texture_3d<f32>;
+@group(0) @binding(6) var tIrr: texture_cube<f32>;
+@group(0) @binding(7) var sLin: sampler;
+@group(0) @binding(8) var dst: texture_storage_3d<rgba16float, write>;
+fn occ(c: vec3f) -> f32 { let d = vec3i(textureDimensions(tAlb)); let i = vec3i(floor(c)); if (any(i < vec3i(0)) || any(i >= d)) { return 0.; } return textureLoad(tAlb, i, 0).a; }
+fn march(p: vec3f, dir: vec3f, n: i32, st: f32) -> f32 { var t = 1.5; var vis = 1.; for (var i = 0; i < n; i++) { vis *= 1. - occ(p + dir * t); if (vis < .05) { return 0.; } t += st; } return vis; }
+@compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let dim = textureDimensions(tAlb); if (any(id >= dim)) { return; }
+  let al = textureLoad(tAlb, id, 0); if (al.a < .5) { textureStore(dst, id, vec4f(0.)); return; }
+  let vox = F.gi.w; let p = vec3f(id) + .5; let wp = F.gi.xyz + p * vox;
+  var N = textureLoad(tNrm, id, 0).xyz * 2. - 1.; let nl0 = length(N); N = select(vec3f(0., 1., 0.), N / nl0, nl0 > .1);
+  var E = vec3f(0.);
+  let Ls = F.sunDir.xyz; let ns = dot(N, Ls);
+  if (F.sunColor.r + F.sunColor.g > 0. && ns > 0.) { E += F.sunColor.rgb * ns * march(p + N * .5, Ls, 48, 1.); }
+  for (var i = 0u; i < F.counts.x; i++) { let l = lights[i]; let d = l.pos.xyz - wp; let d2 = dot(d, d); let r = l.pos.w; if (d2 > r * r) { continue; }
+    let L = d * inverseSqrt(d2); let nl = dot(N, L); if (nl <= 0.) { continue; }
+    let x = d2 / (r * r); var att = (1. - x * x); att = att * att / max(d2, .01);
+    if (l.color.w > .5) { att *= smoothstep(l.dir.w, l.extra.x, dot(-L, l.dir.xyz)); }
+    let dv = sqrt(d2) / vox; let steps = i32(min(dv - 1., 10.)); var vis = 1.; if (steps > 0) { vis = march(p + N * .5, L, steps, max(1., (dv - 1.5) / f32(steps))); }
+    E += l.color.rgb * att * nl * vis; }
+  // 하늘: 법선 쪽과 위쪽으로 얼마나 트였나
+  let sky = textureSampleLevel(tIrr, sLin, N, 0.).rgb * PI * march(p + N * .5, normalize(N + vec3f(0., 1., 0.)), 12, 1.5);
+  let bounce = textureSampleLevel(tBounce, sLin, (p + N * 2.) / vec3f(dim), 0.).rgb * PI;
+  let em = textureLoad(tEmi, id, 0).rgb;
+  textureStore(dst, id, vec4f(em + al.rgb / PI * (E + sky + bounce * F.gi2.w), 1.));
+}
+`;
+
+const MIP = /* wgsl */`
+@group(0) @binding(0) var src: texture_3d<f32>;
+@group(0) @binding(1) var dst: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) { if (any(id >= textureDimensions(dst))) { return; }
+  var s = vec4f(0.); for (var k = 0u; k < 8u; k++) { s += textureLoad(src, id * 2u + vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u), 0); }
+  textureStore(dst, id, s / 8.); }
+`;
+
+class VoxelGI {
+  constructor(r) {
+    const d = r.device, U = GPUBufferUsage, T = GPUTextureUsage; this.r = r;
+    const n = r.mobile ? [64, 32, 64] : [128, 64, 128]; this.res = n; this.mips = 5;
+    const tex = (format, mips = 1) => d.createTexture({ size: n, dimension: '3d', format, mipLevelCount: mips, usage: T.STORAGE_BINDING | T.TEXTURE_BINDING | T.COPY_SRC | T.COPY_DST });
+    this.alb = tex('rgba8unorm'); this.emi = tex('rgba16float'); this.nrm = tex('rgba8unorm'); this.rad = tex('rgba16float', this.mips);
+    const bn = n.map(v => v >> 2); this.bounceSize = bn;
+    this.bounce = d.createTexture({ size: bn, dimension: '3d', format: 'rgba16float', usage: T.TEXTURE_BINDING | T.COPY_DST });
+    this.view = this.rad.createView();
+    this.u = d.createBuffer({ size: 48 * 3, usage: U.UNIFORM | U.COPY_DST });
+    // 복셀로 그리기
+    const FR = GPUShaderStage.FRAGMENT, VF = GPUShaderStage.VERTEX | FR, st = (b, format) => ({ binding: b, visibility: FR, storageTexture: { access: 'write-only', format, viewDimension: '3d' } });
+    this.bglVox = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: { hasDynamicOffset: true } }, st(1, 'rgba8unorm'), st(2, 'rgba16float'), st(3, 'rgba8unorm')] });
+    this.voxBG = d.createBindGroup({ layout: this.bglVox, entries: [{ binding: 0, resource: { buffer: this.u, size: 48 } }, { binding: 1, resource: this.alb.createView() }, { binding: 2, resource: this.emi.createView() }, { binding: 3, resource: this.nrm.createView() }] });
+    const mod = d.createShaderModule({ code: VOX }), attr = (loc, format, stride) => ({ arrayStride: stride, attributes: [{ shaderLocation: loc, offset: 0, format }] });
+    this.voxPipe = d.createRenderPipeline({ layout: d.createPipelineLayout({ bindGroupLayouts: [this.bglVox, r.bglMat, r.bglObj] }),
+      vertex: { module: mod, entryPoint: 'vs', buffers: [attr(0, 'float32x3', 12), attr(1, 'float32x3', 12), attr(2, 'float32x2', 8), null, attr(4, 'float32x4', 16)] },
+      fragment: { module: mod, entryPoint: 'fs', targets: [{ format: 'r8unorm', writeMask: 0 }] }, primitive: { topology: 'triangle-list', cullMode: 'none' } });
+    const R = Math.max(...n); this.dummy = d.createTexture({ size: [R, R], format: 'r8unorm', usage: T.RENDER_ATTACHMENT });
+    const comp = code => d.createComputePipeline({ layout: 'auto', compute: { module: d.createShaderModule({ code }), entryPoint: 'main' } });
+    this.clearPipe = comp(CLEAR); this.clearBG = d.createBindGroup({ layout: this.clearPipe.getBindGroupLayout(0), entries: [this.alb, this.emi, this.nrm].map((t, i) => ({ binding: i, resource: t.createView() })) });
+    this.lightPipe = comp(LIGHT); this.mipPipe = comp(MIP);
+    this.mipBG = []; for (let m = 1; m < this.mips; m++) this.mipBG.push(d.createBindGroup({ layout: this.mipPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.rad.createView({ baseMipLevel: m - 1, mipLevelCount: 1 }) }, { binding: 1, resource: this.rad.createView({ baseMipLevel: m, mipLevelCount: 1 }) }] }));
+    this.center = null; this.sig = ''; this.lastVox = -99;
+  }
+  // 상자 자리: 카메라 쪽으로 따라가되, 상자 1/4 넘게 벗어날 때만 옮긴다
+  place(G, eye) {
+    const vox = G.voxel ?? .5, size = this.res.map(v => v * vox), step = vox * 8;
+    let c = G.center || [Math.round(eye[0] / step) * step, Math.round(((G.base ?? -2) + size[1] / 2) / step) * step, Math.round(eye[2] / step) * step];
+    if (!G.center && this.center && this.vox === vox && Math.abs(this.center[0] - eye[0]) < size[0] / 4 && Math.abs(this.center[2] - eye[2]) < size[2] / 4) c = this.center;
+    const moved = !this.center || c.some((v, i) => v !== this.center[i]) || this.vox !== vox; this.center = c; this.vox = vox;
+    this.origin = c.map((v, i) => v - size[i] / 2); this.size = size; this.pending = this.pending || moved;
+  }
+  frameData(G) { return this.origin ? [[...this.origin, this.vox], [...this.size, G.bounce ?? .8], [G.intensity ?? 1, G.occlusion ?? .85, G.specular ?? 1, G.debug != null ? 2 + G.debug : 1]] : [[0, 0, 0, 1], [1, 1, 1, 0], [0, 0, 0, 0]]; }
+  update(enc, G, eye, draws) {
+    this.tick = (this.tick || 0) + 1;
+    const d = this.r.device, n = this.res, moved = this.pending; this.pending = false;
+    const stat = draws.filter(x => !x.skin && !x.ni && x.mat.alphaMode !== 'BLEND' && !x.geo.targets);
+    let sig = stat.length + '|' + this.origin.join(); for (const x of stat) if (x.g.moved) sig += 'm';
+    if (moved || sig !== this.sig || G.dirty) { this.sig = sig; G.dirty = false;
+      let c = enc.beginComputePass(); c.setPipeline(this.clearPipe); c.setBindGroup(0, this.clearBG); c.dispatchWorkgroups(...n.map(v => Math.ceil(v / 4))); c.end();
+      const vp = [[n[2], n[1]], [n[0], n[2]], [n[0], n[1]]];
+      // 방향마다 따로 버퍼 자리가 필요하다(동적 오프셋 256 정렬)
+      if (!this.u3) { this.u3 = d.createBuffer({ size: 256 * 3, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        this.voxBG = d.createBindGroup({ layout: this.bglVox, entries: [{ binding: 0, resource: { buffer: this.u3, size: 48 } }, { binding: 1, resource: this.alb.createView() }, { binding: 2, resource: this.emi.createView() }, { binding: 3, resource: this.nrm.createView() }] }); }
+      for (let a = 0; a < 3; a++) { const u = new ArrayBuffer(48); new Float32Array(u).set([...this.origin, this.vox, ...this.size, 0]); new Uint32Array(u, 32, 4).set([a, 0, 0, 0]); d.queue.writeBuffer(this.u3, a * 256, u); }
+      for (let a = 0; a < 3; a++) { const p = enc.beginRenderPass({ colorAttachments: [{ view: this.dummy.createView(), loadOp: 'clear', storeOp: 'discard' }] });
+        p.setViewport(0, 0, vp[a][0], vp[a][1], 0, 1); p.setPipeline(this.voxPipe); p.setBindGroup(0, this.voxBG, [a * 256]);
+        for (const x of stat) { const Gx = x.geo.gpu; p.setBindGroup(1, this.r.material(x.mat).bg); p.setBindGroup(2, x.g.bg);
+          p.setVertexBuffer(0, Gx.p); p.setVertexBuffer(1, Gx.n); p.setVertexBuffer(2, Gx.uv); p.setVertexBuffer(4, Gx.c); if (Gx.i) { p.setIndexBuffer(Gx.i, 'uint32'); p.drawIndexed(Gx.n_i); } else p.draw(Gx.count); }
+        p.end(); }
+      this.tick = 0;
+    }
+    // 빛 다시 계산은 몇 프레임에 한 번(복셀을 새로 만든 프레임은 바로)
+    if (this.tick % (G.every ?? this.r.giEvery ?? (this.r.mobile ? 4 : 2)) !== 0) return;
+    // 두 번째 튕김: 지난 빛의 밉 2를 옮겨 둔다
+    enc.copyTextureToTexture({ texture: this.rad, mipLevel: 2 }, { texture: this.bounce }, this.bounceSize);
+    if (!this.lightBG) this.lightBG = d.createBindGroup({ layout: this.lightPipe.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: this.r.frameBuf } }, { binding: 1, resource: { buffer: this.r.lightBuf } }, { binding: 2, resource: this.alb.createView() }, { binding: 3, resource: this.emi.createView() },
+      { binding: 4, resource: this.nrm.createView() }, { binding: 5, resource: this.bounce.createView() }, { binding: 6, resource: this.r.irrCube.createView({ dimension: 'cube' }) }, { binding: 7, resource: this.r.samp.lin },
+      { binding: 8, resource: this.rad.createView({ baseMipLevel: 0, mipLevelCount: 1 }) }] });
+    const c = enc.beginComputePass(); c.setPipeline(this.lightPipe); c.setBindGroup(0, this.lightBG); c.dispatchWorkgroups(...n.map(v => Math.ceil(v / 4)));
+    c.setPipeline(this.mipPipe); for (let m = 1; m < this.mips; m++) { c.setBindGroup(0, this.mipBG[m - 1]); c.dispatchWorkgroups(...n.map(v => Math.ceil((v >> m) / 4))); } c.end();
+  }
+}
+
 // ---- renderer.js ----
 // 렌더러: WebGPU 로 장면을 그린다. 순서: 환경 지도 → 해 그림자 → 본 화면(MSAA, HDR) → 하늘 → 반투명 → 번짐 → 톤
 
 
+
 const GU = () => GPUBufferUsage, GT = () => GPUTextureUsage;
-const FRAME_SIZE = 720, LIGHT_MAX = 256, CASCADES = 3;
+const M_PAR = m => m.parallax > 0 && m.maps.height ? m.parallax : 0; // 시차 켜짐이면 가림 자리에 높이 지도
+const FRAME_SIZE = 816, LIGHT_MAX = 256, CASCADES = 3;
 
 class Renderer {
   static async create(canvas, opts = {}) {
@@ -766,14 +1062,15 @@ class Renderer {
       { binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: FR, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: FR, texture: { sampleType: 'depth', viewDimension: '2d-array' } }, { binding: 3, visibility: FR, sampler: { type: 'comparison' } },
       { binding: 4, visibility: FR, texture: { viewDimension: 'cube' } }, { binding: 5, visibility: FR, texture: { viewDimension: 'cube' } },
-      { binding: 6, visibility: FR, texture: {} }, { binding: 7, visibility: FR, sampler: {} }, { binding: 8, visibility: FR, texture: {} },
+      { binding: 6, visibility: FR, texture: { viewDimension: 'cube' } }, { binding: 7, visibility: FR, sampler: {} }, { binding: 8, visibility: FR, texture: {} },
       { binding: 9, visibility: FR, texture: { viewDimension: '3d' } }, { binding: 10, visibility: FR, sampler: {} }, { binding: 11, visibility: FR, texture: { viewDimension: 'cube' } }, { binding: 12, visibility: FR, texture: { sampleType: 'depth' } }, { binding: 13, visibility: FR, texture: {} },
-      { binding: 14, visibility: FR, buffer: { type: 'read-only-storage' } }, { binding: 15, visibility: FR, texture: { sampleType: 'depth', viewDimension: '2d-array' } }] });
+      { binding: 14, visibility: FR, buffer: { type: 'read-only-storage' } }, { binding: 15, visibility: FR, texture: { sampleType: 'depth', viewDimension: '2d-array' } }, { binding: 16, visibility: FR, texture: { viewDimension: '3d' } }] });
     this.bglMat = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, ...[1, 2, 3, 4, 5].map(b => ({ binding: b, visibility: FR, texture: {} })), { binding: 6, visibility: FR, sampler: {} }] });
     this.bglObj = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }, { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }] });
     this.bglShadow = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { hasDynamicOffset: true } }] });
-    this.bglEnv = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: FR, buffer: { hasDynamicOffset: true } }, { binding: 1, visibility: FR, texture: { viewDimension: 'cube' } }, { binding: 2, visibility: FR, sampler: {} }, { binding: 3, visibility: FR, texture: { viewDimension: '3d' } }, { binding: 4, visibility: FR, sampler: {} }] });
-    this.bglPost = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: FR, texture: {} }, { binding: 1, visibility: FR, sampler: {} }, { binding: 2, visibility: FR, buffer: {} }, { binding: 3, visibility: FR, texture: {} }, { binding: 4, visibility: FR, buffer: { type: 'read-only-storage' } }] });
+    this.bglEnv = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: FR, buffer: { hasDynamicOffset: true } }, { binding: 1, visibility: FR, texture: { viewDimension: 'cube' } }, { binding: 2, visibility: FR, sampler: {} }, { binding: 3, visibility: FR, texture: { viewDimension: '3d' } }, { binding: 4, visibility: FR, sampler: {} }, { binding: 5, visibility: FR, texture: {} }] });
+    this.bglPost = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: FR, texture: {} }, { binding: 1, visibility: FR, sampler: {} }, { binding: 2, visibility: FR, buffer: {} }, { binding: 3, visibility: FR, texture: {} }, { binding: 4, visibility: FR, buffer: { type: 'read-only-storage' } }, { binding: 5, visibility: FR, buffer: {} }] });
+    this.gradeBuf = d.createBuffer({ size: 48, usage: U.UNIFORM | U.COPY_DST });
     this.bglBlit = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: FR, texture: {} }, { binding: 1, visibility: FR, sampler: {} }] });
     this.dummyJoints = d.createBuffer({ size: 64, usage: U.STORAGE });
 
@@ -802,14 +1099,17 @@ class Renderer {
     const cube = (s, mips) => d.createTexture({ size: [s, s, 6], format: 'rgba16float', mipLevelCount: mips, usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING, textureBindingViewDimension: 'cube' });
     this.envSize = 128; this.envMips = 6;
     this.clearCube = cube(this.envSize, this.envMips); this.skyCube = cube(this.envSize, this.envMips); this.envCube = cube(this.envSize, this.envMips); this.irrCube = cube(32, 1);
+    this.probeCube = cube(this.envSize, this.envMips); this.probeRaw = cube(this.envSize, this.envMips); // 반사 탐침: 찍은 그림(밉), 거칠기별로 거른 것
+    this.probeDepth = d.createTexture({ size: [this.envSize, this.envSize], format: 'depth32float', usage: T.RENDER_ATTACHMENT }); this.probeFrames = [0, 1, 2, 3, 4, 5].map(() => d.createBuffer({ size: FRAME_SIZE, usage: U.UNIFORM | U.COPY_DST }));
     this.brdf = d.createTexture({ size: [128, 128], format: 'rg16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
-    this.envBuf = d.createBuffer({ size: 256 * 120, usage: U.UNIFORM | U.COPY_DST });
+    this.envBuf = d.createBuffer({ size: 256 * 160, usage: U.UNIFORM | U.COPY_DST });
     const envMod = d.createShaderModule({ code: ENV }), envLayout = d.createPipelineLayout({ bindGroupLayouts: [this.bglEnv] });
     const envPipe = (fs, format) => d.createRenderPipeline({ layout: envLayout, vertex: { module: envMod, entryPoint: 'vsQuad' }, fragment: { module: envMod, entryPoint: fs, targets: [{ format }] } });
-    this.envPipes = { cloudy: envPipe('fsCloudy', 'rgba16float'), sky: envPipe('fsSky', 'rgba16float'), pre: envPipe('fsPrefilter', 'rgba16float'), irr: envPipe('fsIrr', 'rgba16float'), brdf: envPipe('fsBrdf', 'rg16float') };
+    this.envPipes = { cloudy: envPipe('fsCloudy', 'rgba16float'), sky: envPipe('fsSky', 'rgba16float'), pre: envPipe('fsPrefilter', 'rgba16float'), irr: envPipe('fsIrr', 'rgba16float'), brdf: envPipe('fsBrdf', 'rg16float'), hdri: envPipe('fsHdri', 'rgba16float') };
     const cubeView = t => t.createView({ dimension: 'cube' });
-    const ebg = src => d.createBindGroup({ layout: this.bglEnv, entries: [{ binding: 0, resource: { buffer: this.envBuf, size: 64 } }, { binding: 1, resource: cubeView(src) }, { binding: 2, resource: this.samp.lin }, { binding: 3, resource: this.noise.createView() }, { binding: 4, resource: this.samp.rep3 }] });
-    this.envBG = { fromIrr: ebg(this.irrCube), fromClear: ebg(this.clearCube), fromSky: ebg(this.skyCube) };
+    this.ebgOf = src => ebg(src);
+    const ebg = src => d.createBindGroup({ layout: this.bglEnv, entries: [{ binding: 0, resource: { buffer: this.envBuf, size: 64 } }, { binding: 1, resource: cubeView(src) }, { binding: 2, resource: this.samp.lin }, { binding: 3, resource: this.noise.createView() }, { binding: 4, resource: this.samp.rep3 }, { binding: 5, resource: (this.skyHdr || this.black).createView() }] });
+    this.envBGs = () => { this.envBG = { fromIrr: ebg(this.irrCube), fromClear: ebg(this.clearCube), fromSky: ebg(this.skyCube) }; }; this.envBGs();
     this.envKey = '';
     { const enc = d.createCommandEncoder(), p = enc.beginRenderPass({ colorAttachments: [{ view: this.brdf.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] });
       p.setPipeline(this.envPipes.brdf); p.setBindGroup(0, this.envBG.fromIrr, [0]); p.draw(3); p.end(); d.queue.submit([enc.finish()]); }
@@ -818,15 +1118,17 @@ class Renderer {
     this.frameBufR = d.createBuffer({ size: FRAME_SIZE, usage: U.UNIFORM | U.COPY_DST }); // 물 거울 화면용
     this.makeFrameBG = (ao, sd = this.dummyDepth, fb = this.frameBuf) => d.createBindGroup({ layout: this.bglFrame, entries: [
       { binding: 0, resource: { buffer: fb } }, { binding: 1, resource: { buffer: this.lightBuf } }, { binding: 2, resource: this.shadowTex.createView({ dimension: '2d-array' }) },
-      { binding: 3, resource: this.samp.cmp }, { binding: 4, resource: cubeView(this.envCube) }, { binding: 5, resource: cubeView(this.irrCube) }, { binding: 6, resource: this.brdf.createView() }, { binding: 7, resource: this.samp.lin }, { binding: 8, resource: ao.createView() },
+      { binding: 3, resource: this.samp.cmp }, { binding: 4, resource: cubeView(this.envCube) }, { binding: 5, resource: cubeView(this.irrCube) }, { binding: 6, resource: cubeView(this.probeCube) }, { binding: 7, resource: this.samp.lin }, { binding: 8, resource: ao.createView() },
       { binding: 9, resource: this.noise.createView() }, { binding: 10, resource: this.samp.rep3 }, { binding: 11, resource: cubeView(this.clearCube) }, { binding: 12, resource: sd.createView() }, { binding: 13, resource: (this.prevTex || this.black).createView() },
-      { binding: 14, resource: { buffer: this.lsMat } }, { binding: 15, resource: this.lsTex.createView({ dimension: '2d-array' }) }] });
+      { binding: 14, resource: { buffer: this.lsMat } }, { binding: 15, resource: this.lsTex.createView({ dimension: '2d-array' }) }, { binding: 16, resource: this.giView }] });
+    try { this.gi = new VoxelGI(this); this.giView = this.gi.view; } catch (e) { console.warn('복셀 간접광 끔:', e); this.gi = null; }
+    if (!this.gi) this.giView = d.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: T.TEXTURE_BINDING }).createView();
 
     // 하늘·후처리 파이프라인
     this.layoutMain = d.createPipelineLayout({ bindGroupLayouts: [this.bglFrame, this.bglMat, this.bglObj] });
     this.layoutShadow = d.createPipelineLayout({ bindGroupLayouts: [this.bglShadow, this.bglMat, this.bglObj] });
     const skyMod = d.createShaderModule({ code: SKY });
-    this.bglCloud = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: FR, texture: {} }, { binding: 1, visibility: FR, buffer: {} }, { binding: 2, visibility: FR, texture: {} }] });
+    this.bglCloud = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: FR, texture: {} }, { binding: 1, visibility: FR, buffer: {} }, { binding: 2, visibility: FR, texture: {} }, { binding: 3, visibility: FR, texture: {} }] });
     const skyLayout = d.createPipelineLayout({ bindGroupLayouts: [this.bglFrame, this.bglCloud] });
     this.cloudPipe = d.createRenderPipeline({ layout: skyLayout, vertex: { module: skyMod, entryPoint: 'vsQuad' }, fragment: { module: skyMod, entryPoint: 'fsCloud', targets: [{ format: 'rgba16float' }] } });
     this.cloudU = d.createBuffer({ size: 80, usage: U.UNIFORM | U.COPY_DST }); this.prevVP = null; this.cloudI = 0;
@@ -835,6 +1137,10 @@ class Renderer {
     this.skyPipeR = d.createRenderPipeline({ layout: skyLayout, vertex: { module: skyMod, entryPoint: 'vsSky' }, fragment: { module: skyMod, entryPoint: 'fsSky', targets: [{ format: 'rgba16float' }] }, depthStencil: { format: 'depth32float', depthCompare: 'equal', depthWriteEnabled: false } });
     const postMod = d.createShaderModule({ code: POST }), postLayout = d.createPipelineLayout({ bindGroupLayouts: [this.bglPost] });
     const pp = (fs, format, blend) => d.createRenderPipeline({ layout: postLayout, vertex: { module: postMod, entryPoint: 'vsQuad' }, fragment: { module: postMod, entryPoint: fs, targets: [{ format, blend }] } });
+    { const m = d.createShaderModule({ code: TAA }); this.taaPipe = d.createRenderPipeline({ layout: 'auto', vertex: { module: m, entryPoint: 'vsQuad' }, fragment: { module: m, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] } });
+      this.taaU = d.createBuffer({ size: 144, usage: U.UNIFORM | U.COPY_DST }); }
+    { const m = d.createShaderModule({ code: CINE }); this.cinePipe = d.createRenderPipeline({ layout: 'auto', vertex: { module: m, entryPoint: 'vsQuad' }, fragment: { module: m, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] } });
+      this.cineU = [0, 1].map(() => d.createBuffer({ size: 160, usage: U.UNIFORM | U.COPY_DST })); }
     this.postPipes = { down: pp('fsDown', 'rgba16float'), up: pp('fsUp', 'rgba16float', { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } }), final: pp('fsFinal', this.format) };
     this.postBuf = [0, 1, 2].map(() => d.createBuffer({ size: 16, usage: U.UNIFORM | U.COPY_DST }));
     d.queue.writeBuffer(this.postBuf[0], 0, new Float32Array([1, 0, 0, 0])); d.queue.writeBuffer(this.postBuf[1], 0, new Float32Array([0, 0, 0, 0]));
@@ -888,7 +1194,7 @@ class Renderer {
     if (w === this.w && h === this.h) return; this.w = c.width = w; this.h = c.height = h;
     const d = this.device, T = GT(); for (const t of this.screenTex || []) t.destroy();
     const tex = (W, H, format, s = 1) => d.createTexture({ size: [W, H], format, sampleCount: s, usage: T.RENDER_ATTACHMENT | (s === 1 ? T.TEXTURE_BINDING : 0) });
-    this.msaaTex = tex(w, h, 'rgba16float', 4); this.depthTex = tex(w, h, 'depth32float', 4); this.hdrTex = d.createTexture({ size: [w, h], format: 'rgba16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC });
+    this.msaaTex = tex(w, h, 'rgba16float', 4); this.depthTex = tex(w, h, 'depth32float', 4); this.hdrTex = d.createTexture({ size: [w, h], format: 'rgba16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC | T.COPY_DST });
     this.prevTex = d.createTexture({ size: [w, h], format: 'rgba16float', usage: T.TEXTURE_BINDING | T.COPY_DST }); this.prevOK = false; // 화면 반사용 지난 그림
     this.bloomTex = []; let bw = w, bh = h; for (let i = 0; i < 6 && Math.min(bw, bh) > 8; i++) { bw = Math.max(1, bw >> 1); bh = Math.max(1, bh >> 1); this.bloomTex.push(tex(bw, bh, 'rgba16float')); }
     this.preN = tex(w, h, 'rgba8unorm'); this.preD = d.createTexture({ size: [w, h], format: 'depth32float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING });
@@ -900,12 +1206,16 @@ class Renderer {
     this.waterBG = d.createBindGroup({ layout: this.bglWater, entries: [{ binding: 0, resource: { buffer: this.waterU } }, { binding: 1, resource: this.reflTex.createView() }] });
     this.volTex = tex(hw, hh, 'rgba16float'); this.volBG = d.createBindGroup({ layout: this.bglBlit, entries: [{ binding: 0, resource: this.volTex.createView() }, { binding: 1, resource: this.samp.lin }] });
     this.cloudTex = [0, 1].map(() => d.createTexture({ size: [hw, hh], format: 'rgba16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING }));
-    const cbg = (h, c) => d.createBindGroup({ layout: this.bglCloud, entries: [{ binding: 0, resource: h.createView() }, { binding: 1, resource: { buffer: this.cloudU } }, { binding: 2, resource: c.createView() }] });
-    this.cloudBG = this.cloudTex.map(t => cbg(t, this.black)); this.skyBG = this.cloudTex.map(t => cbg(this.black, t)); // 구름 계산용(지난 그림 읽기), 하늘용(새 그림 읽기)
-    this.prevVP = null;
+    const cbg = (h, c) => d.createBindGroup({ layout: this.bglCloud, entries: [{ binding: 0, resource: h.createView() }, { binding: 1, resource: { buffer: this.cloudU } }, { binding: 2, resource: c.createView() }, { binding: 3, resource: (this.skyHdr || this.black).createView() }] });
+    this.cloudBGs = () => { this.cloudBG = this.cloudTex.map(t => cbg(t, this.black)); this.skyBG = this.cloudTex.map(t => cbg(this.black, t)); }; this.cloudBGs(); // 구름 계산용(지난 그림 읽기), 하늘용(새 그림 읽기)
+    this.prevVP = null; this.taaOK = false; this.taaK = 0;
+    this.taaTex = [0, 1].map(() => d.createTexture({ size: [w, h], format: 'rgba16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC | T.COPY_DST }));
+    this.fxTex = d.createTexture({ size: [w, h], format: 'rgba16float', usage: T.RENDER_ATTACHMENT | T.TEXTURE_BINDING | T.COPY_SRC });
+    this.cineBG = [0, 1].map(k => d.createBindGroup({ layout: this.cinePipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.hdrTex.createView() }, { binding: 1, resource: this.preD.createView() }, { binding: 2, resource: this.samp.lin }, { binding: 3, resource: { buffer: this.cineU[k] } }] }));
+    this.taaBG = [0, 1].map(k => d.createBindGroup({ layout: this.taaPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: this.hdrTex.createView() }, { binding: 1, resource: this.taaTex[1 - k].createView() }, { binding: 2, resource: this.preD.createView() }, { binding: 3, resource: this.samp.lin }, { binding: 4, resource: { buffer: this.taaU } }] }));
     this.outTex = this.offscreen ? d.createTexture({ size: [w, h], format: this.format, usage: T.RENDER_ATTACHMENT | T.COPY_SRC }) : null; // 화면 없이 그릴 때(시험·저장)
-    this.screenTex = [this.volTex, this.prevTex, this.reflTex, this.reflDepth, this.msaaTex, this.depthTex, this.hdrTex, this.preN, this.preD, this.aoA, this.aoB, ...this.cloudTex, ...this.bloomTex, ...(this.outTex ? [this.outTex] : [])];
-    const pbg = (src, k, bloom = this.black) => d.createBindGroup({ layout: this.bglPost, entries: [{ binding: 0, resource: src.createView() }, { binding: 1, resource: this.samp.lin }, { binding: 2, resource: { buffer: this.postBuf[k] } }, { binding: 3, resource: bloom.createView() }, { binding: 4, resource: { buffer: this.expoBuf } }] });
+    this.screenTex = [...this.taaTex, this.fxTex, this.volTex, this.prevTex, this.reflTex, this.reflDepth, this.msaaTex, this.depthTex, this.hdrTex, this.preN, this.preD, this.aoA, this.aoB, ...this.cloudTex, ...this.bloomTex, ...(this.outTex ? [this.outTex] : [])];
+    const pbg = (src, k, bloom = this.black) => d.createBindGroup({ layout: this.bglPost, entries: [{ binding: 0, resource: src.createView() }, { binding: 1, resource: this.samp.lin }, { binding: 2, resource: { buffer: this.postBuf[k] } }, { binding: 3, resource: bloom.createView() }, { binding: 4, resource: { buffer: this.expoBuf } }, { binding: 5, resource: { buffer: this.gradeBuf } }] });
     this.downBG = this.bloomTex.map((t, i) => pbg(i ? this.bloomTex[i - 1] : this.hdrTex, i ? 1 : 0));
     this.upBG = this.bloomTex.map(t => pbg(t, 1)); this.finalBG = pbg(this.hdrTex, 2, this.bloomTex[0]);
     const last = this.bloomTex[this.bloomTex.length - 1]; this.expoBG = d.createBindGroup({ layout: this.bglExpo, entries: [{ binding: 0, resource: last.createView() }, { binding: 1, resource: { buffer: this.expoBuf } }, { binding: 2, resource: { buffer: this.expoU } }] });
@@ -939,10 +1249,10 @@ class Renderer {
     const g = m.gpu;
     if (g.ver !== m.version) {
       const s = m.emissiveStrength, cut = m.alphaMode === 'MASK' ? m.alphaCutoff : 0;
-      d.queue.writeBuffer(g.buf, 0, new Float32Array([...m.baseColor, m.emissive[0] * s, m.emissive[1] * s, m.emissive[2] * s, cut, m.metallic, m.roughness, m.normalScale, m.occlusionStrength, m.uvScale[0], m.uvScale[1], 0, 0]));
+      d.queue.writeBuffer(g.buf, 0, new Float32Array([...m.baseColor, m.emissive[0] * s, m.emissive[1] * s, m.emissive[2] * s, cut, m.metallic, m.roughness, m.normalScale, m.occlusionStrength, m.uvScale[0], m.uvScale[1], M_PAR(m), m.wind || 0]));
       const M = m.maps, view = (t, def) => (t ? this.texture(t) : def).createView();
       g.bg = d.createBindGroup({ layout: this.bglMat, entries: [{ binding: 0, resource: { buffer: g.buf } }, { binding: 1, resource: view(M.base, this.white) }, { binding: 2, resource: view(M.mr, this.whiteL) },
-        { binding: 3, resource: view(M.normal, this.flat) }, { binding: 4, resource: view(M.emissive, this.white) }, { binding: 5, resource: view(M.occlusion, this.whiteL) }, { binding: 6, resource: this.samp[(M.base || M.normal || {}).wrap || 'repeat'] }] });
+        { binding: 3, resource: view(M.normal, this.flat) }, { binding: 4, resource: view(M.emissive, this.white) }, { binding: 5, resource: view(M_PAR(m) > 0 ? M.height : M.occlusion, this.whiteL) }, { binding: 6, resource: this.samp[(M.base || M.normal || {}).wrap || 'repeat'] }] });
       g.ver = m.version;
     }
     return g;
@@ -964,13 +1274,15 @@ class Renderer {
   }
   object(node) {
     const d = this.device;
-    if (!node._gpu) { const buf = d.createBuffer({ size: 128, usage: GU().UNIFORM | GU().COPY_DST }), jb = node.skin ? d.createBuffer({ size: node.skin.joints.length * 64, usage: GU().STORAGE | GU().COPY_DST }) : null;
-      node._gpu = { buf, jb, bg: d.createBindGroup({ layout: this.bglObj, entries: [{ binding: 0, resource: { buffer: buf } }, { binding: 1, resource: { buffer: jb || this.dummyJoints } }] }), frame: -1 }; }
+    if (!node._gpu) { const buf = d.createBuffer({ size: 128, usage: GU().UNIFORM | GU().COPY_DST }), jb = node.skin ? d.createBuffer({ size: node.skin.joints.length * 64, usage: GU().STORAGE | GU().COPY_DST }) : node.instances ? d.createBuffer({ size: Math.max(64, node.instances.byteLength), usage: GU().STORAGE | GU().COPY_DST }) : null;
+      if (node.instances) d.queue.writeBuffer(jb, 0, node.instances);
+      node._gpu = { buf, jb, iv: node.instanceVersion, ic: node.instanceCount, bg: d.createBindGroup({ layout: this.bglObj, entries: [{ binding: 0, resource: { buffer: buf } }, { binding: 1, resource: { buffer: jb || this.dummyJoints } }] }), frame: -1 }; }
+    const G = node._gpu; if (node.instances && G.iv !== node.instanceVersion) { if (node.instanceCount > G.ic) { node._gpu = null; return this.object(node); } d.queue.writeBuffer(G.jb, 0, node.instances); G.iv = node.instanceVersion; node._ib = null; }
     return node._gpu;
   }
 
   pipeline(kind, o) {
-    const key = kind + (o.refl ? 'r' : '') + (o.skin ? 's' : '') + (o.mask ? 'm' : '') + (o.blend ? 'b' : '') + (o.double ? 'd' : '');
+    const key = kind + (o.refl ? 'r' : '') + (o.inst ? 'i' : '') + (o.skin ? 's' : '') + (o.mask ? 'm' : '') + (o.blend ? 'b' : '') + (o.double ? 'd' : '');
     if (this.pipes.has(key)) return this.pipes.get(key);
     const d = this.device, attr = (loc, format, stride) => ({ arrayStride: stride, attributes: [{ shaderLocation: loc, offset: 0, format }] });
     let p;
@@ -996,12 +1308,14 @@ class Renderer {
 
   // ---------- 하늘 빛(환경 지도): 해가 움직였을 때만 다시 만든다 ----------
   updateEnv(scene, sun, sunCol, cloud) {
-    const key = sun.map(v => v.toFixed(4)).join() + scene.sky.turbidity + scene.sky.intensity * scene.sun.intensity + cloud.slice(0, 2).join() + Math.round(cloud[2] / 400) + ',' + Math.round(cloud[3] / 400); if (key === this.envKey) return; this.envKey = key;
+    const key = sun.map(v => v.toFixed(4)).join() + scene.sky.turbidity + scene.sky.intensity * scene.sun.intensity + cloud.slice(0, 2).join() + Math.round(cloud[2] / 400) + ',' + Math.round(cloud[3] / 400); const HD = this.hdrOn ? scene.sky : null; const key2 = key + (HD ? `|hdri${this.hdrVer},${HD.hdriIntensity ?? 1},${HD.hdriRotation ?? 0}` : ''); if (key2 === this.envKey) return; this.envKey = key2;
     const d = this.device, enc = d.createCommandEncoder(), data = new Float32Array(120 * 64); let slot = 0;
     const jobs = [], add = (pipe, bg, view, face, rough, srcSize, k) => { data.set([...sun, scene.sky.turbidity, face, rough, srcSize, k, ...cloud, ...sunCol, 0], slot * 64); jobs.push([pipe, bg, view, slot * 256]); slot++; };
     const E = this.envSize, bright = scene.sky.intensity * scene.sun.intensity;
-    for (let m = 0; m < this.envMips; m++) for (let f = 0; f < 6; f++) add(this.envPipes.sky, this.envBG.fromIrr, this.clearCube.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 }), f, 0, E, bright);
-    for (let m = 0; m < this.envMips; m++) for (let f = 0; f < 6; f++) add(this.envPipes.cloudy, this.envBG.fromClear, this.skyCube.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 }), f, m, E, 1);
+    if (HD) { const W = this.hdrW, K = (HD.hdriIntensity ?? 1), R = HD.hdriRotation ?? 0;
+      for (const cb of [this.clearCube, this.skyCube]) for (let m = 0; m < this.envMips; m++) for (let f = 0; f < 6; f++) { data.set([...sun, 0, f, Math.max(0, Math.log2(W / (4 * (E >> m)))), E, K, R, 0, 0, 0, ...sunCol, 0], slot * 64); jobs.push([this.envPipes.hdri, this.envBG.fromIrr, cb.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 }), slot * 256]); slot++; } }
+    if (!HD) for (let m = 0; m < this.envMips; m++) for (let f = 0; f < 6; f++) add(this.envPipes.sky, this.envBG.fromIrr, this.clearCube.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 }), f, 0, E, bright);
+    if (!HD) for (let m = 0; m < this.envMips; m++) for (let f = 0; f < 6; f++) add(this.envPipes.cloudy, this.envBG.fromClear, this.skyCube.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 }), f, m, E, 1);
     for (let m = 0; m < this.envMips; m++) for (let f = 0; f < 6; f++) add(this.envPipes.pre, this.envBG.fromSky, this.envCube.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 }), f, m / (this.envMips - 1), E, 1);
     for (let f = 0; f < 6; f++) add(this.envPipes.irr, this.envBG.fromSky, this.irrCube.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1 }), f, 0, E, 1);
     d.queue.writeBuffer(this.envBuf, 0, data.subarray(0, slot * 64));
@@ -1017,7 +1331,11 @@ class Renderer {
     scene.traverse(n => { if (!n.visible) return false; if (n.mesh) for (const pr of n.mesh.primitives) items.push({ node: n, prim: pr }); if (n.light) lights.push(n); if (n.particles) parts.push(n); });
 
     // 카메라
-    const aspect = w / h, view = m4.lookAt(camera.position, camera.target), proj = m4.persp(camera.fov, aspect, camera.near), vp = m4.mul(proj, view), ivp = m4.inv(vp);
+    // TAA: 프레임마다 화면을 반 칸 안쪽으로 흔든다(할턴 수열 8개)
+    const taaOn = this.ao && scene.ao !== false && scene.taa !== false, lastVP = this.prevVP;
+    const hal = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }, ji = (this.frame % 8) + 1;
+    const jit = taaOn ? [(hal(ji, 2) - .5) * 2 / w, (hal(ji, 3) - .5) * 2 / h] : [0, 0];
+    const aspect = w / h, view = m4.lookAt(camera.position, camera.target), proj = m4.persp(camera.fov, aspect, camera.near); proj[8] += jit[0]; proj[9] += jit[1]; const vp = m4.mul(proj, view), ivp = m4.inv(vp);
     const eye = camera.position, fwd = v3.norm(v3.sub(camera.target, eye)), right = v3.norm(v3.cross(fwd, [0, 1, 0])), up = v3.cross(right, fwd);
     // 날씨: 비가 오면 구름이 덮이고 해가 약해지며 안개가 짙어진다. 해가 지면 달빛과 별
     const Wt = scene.weather, rain = Wt.rain || 0, snow = Wt.snow || 0, storm = Math.max(rain, snow * .8), sunD = scene.sunDir(), night = Math.min(1, Math.max(0, (-.02 - sunD[1]) / .1));
@@ -1025,6 +1343,11 @@ class Renderer {
     const sunCol = night > .5 ? scene.moon.color.map(c => c * scene.moon.intensity * (night - .5) * 2 * dim) : sunColor(sunD, { ...scene.sun, turbidity: scene.sky.turbidity + storm * 6 }).map(c => c * dim);
     const C = scene.clouds, cloud = [C.coverage + (1 - C.coverage) * Math.min(1, storm * 1.3), C.density * (1 + storm), C.wind[0] * this.time, C.wind[1] * this.time];
     const skyK = night > .5 ? scene.moon.intensity / scene.sun.intensity * .6 : 1 - .55 * storm, skyScene = { ...scene, sky: { ...scene.sky, intensity: scene.sky.intensity * skyK, turbidity: scene.sky.turbidity + storm * 6 } };
+    const hd = scene.sky.hdri; if (hd !== this.hdrSrc) { this.hdrSrc = hd; this.hdrOn = !!hd; this.hdrVer = (this.hdrVer || 0) + 1; this.skyHdr?.destroy(); this.skyHdr = null;
+      if (hd) { const t = this.skyHdr = d.createTexture({ size: [hd.width, hd.height], format: 'rgba16float', mipLevelCount: hd.mips.length, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }); this.hdrW = hd.width;
+        hd.mips.forEach((m, i) => d.queue.writeTexture({ texture: t, mipLevel: i }, m.data, { bytesPerRow: m.w * 8 }, [m.w, m.h])); }
+      this.envBGs(); this.cloudBGs(); }
+    if (this.hdrOn) cloud[0] = 0; // 사진 하늘엔 계산 구름(그림자 포함)을 쓰지 않는다
     this.updateEnv(skyScene, sun, sunCol, cloud);
 
     // 해 그림자 단계: 가까운 곳은 촘촘하게, 먼 곳은 넓게
@@ -1041,15 +1364,27 @@ class Renderer {
     }
 
     // 프레임 값 (거울 화면은 같은 값에 카메라만 뒤집는다)
-    const writeFrame = (buf, vpX, viewX, eyeX, clip, mirror) => { const F = this.frameData; let o = 0; const put = a => { F.set(a, o); o += a.length; };
+    const GI = this.gi && scene.gi !== false ? (scene.gi ||= {}) : null; if (GI) this.gi.place(GI, eye);
+    const giData = GI ? this.gi.frameData(GI) : [[0, 0, 0, 1], [1, 1, 1, 0], [0, 0, 0, 0]];
+    const PR = scene.probe && scene.probe.on !== false ? scene.probe : null;
+    if (PR) { PR.pos ||= PR.min.map((v, i) => (v + PR.max[i]) / 2); }
+    const writeFrame = (buf, vpX, viewX, eyeX, clip, mirror, noProbe) => { const F = this.frameData; let o = 0; const put = a => { F.set(a, o); o += a.length; };
       put(vpX); put(m4.inv(vpX)); put(viewX); for (let i = 0; i < 4; i++) put(cas[Math.min(i, CASCADES - 1)].vp);
       put([...splits, far]); put([...texels, near]); put([...eyeX, this.time]); put([...sun, 0]); put([...sunCol, scene.exposure]);
       put([scene.fog.density * (1 + storm * 6 + snow * 4), 1 / Math.max(1, scene.fog.height), scene.sky.intensity, this.envMips]); put([w, h, 1 / w, 1 / h]);
-      new Uint32Array(F.buffer, o * 4, 4).set([nl, CASCADES, 0, 0]); o += 4; put(cloud); put([C.steps || (this.mobile ? 24 : 40), mirror ? 1 : 0, 0, 0]); put(clip); put([Math.max(rain, Wt.wet || 0), night, night * (1 - Math.min(1, storm * 2)) * (1 - C.coverage * .5), ssrOn && !mirror ? 1 : 0]); put(this.prevVP || vpX); put([snow, 0, 0, 0]);
+      new Uint32Array(F.buffer, o * 4, 4).set([nl, CASCADES, 0, 0]); o += 4; put(cloud); put([C.steps || (this.mobile ? 24 : 40), mirror ? 1 : 0, 0, 0]); put(clip); put([Math.max(rain, Wt.wet || 0), night, night * (1 - Math.min(1, storm * 2)) * (1 - C.coverage * .5), ssrOn && !mirror ? 1 : 0]); put(this.prevVP || vpX); put([snow, 0, 0, 0]); for (const a of giData) put(a); put(noProbe || !PR ? [0, 0, 0, 0] : [...PR.min, 1]); put(PR ? [...PR.max, PR.blend ?? 1] : [0, 0, 0, 1]); put(PR ? [...PR.pos, 0] : [0, 0, 0, 0]);
       d.queue.writeBuffer(buf, 0, F); };
     const nl = Math.min(lights.length, LIGHT_MAX), ssrOn = this.ao && scene.ao !== false && scene.ssr !== false && this.prevOK && !!this.prevVP;
     writeFrame(this.frameBuf, vp, view, eye, [0, 0, 0, 1], false);
     const WL = scene.water ? scene.water.level ?? 0 : 0, mirror = new Float32Array([1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 2 * WL, 0, 1]), viewR = m4.mul(view, mirror), vpR = m4.mul(proj, viewR);
+    // 반사 탐침: 상자나 하늘이 바뀌면 두 번(간접광이 찬 뒤 한 번 더) 찍는다
+    let probeJob = null;
+    if (PR) { const key = [...PR.min, ...PR.max, ...PR.pos].join() + this.envKey + (PR.dirty ? this.frame : '');
+      if (key !== this.probeKey) { this.probeKey = key; this.probeDue = 2; this.probeNext = this.frame; PR.dirty = false; }
+      if (this.probeDue > 0 && this.frame >= this.probeNext) { this.probeDue--; this.probeNext = this.frame + 10;
+        const P = this.envSize, pproj = m4.persp(Math.PI / 2, 1, .05); pproj[0] = -pproj[0]; // 좌우를 뒤집어 큐브 면 방향에 맞춘다
+        const F6 = [[[1, 0, 0], [0, 1, 0]], [[-1, 0, 0], [0, 1, 0]], [[0, 1, 0], [0, 0, -1]], [[0, -1, 0], [0, 0, 1]], [[0, 0, 1], [0, 1, 0]], [[0, 0, -1], [0, 1, 0]]];
+        probeJob = F6.map(([f, u], i) => { const vw = m4.lookAt(PR.pos, v3.add(PR.pos, f), u), vpp = m4.mul(pproj, vw); writeFrame(this.probeFrames[i], vpp, vw, PR.pos, [0, 0, 0, 1], true, true); return i; }); } }
     if (scene.water) writeFrame(this.frameBufR, vpR, viewR, [eye[0], 2 * WL - eye[1], eye[2]], [0, 1, 0, -(WL - .15)], true);
     const L = this.lightData, lsJobs = []; let layer = 0;
     for (let i = 0; i < nl; i++) { const n = lights[i], l = n.light, p = n.worldPos(), dir = v3.norm([-n.world[8], -n.world[9], -n.world[10]]), k = l.intensity, spot = l.type === 'spot';
@@ -1071,8 +1406,12 @@ class Renderer {
         if (n.skin) { const inv = m4.inv(n.world), J = new Float32Array(n.skin.joints.length * 16), ib = n.skin.inverseBind;
           n.skin.joints.forEach((j, k) => J.set(m4.mul(inv, m4.mul(j.world, ib.subarray(k * 16, k * 16 + 16))), k * 16)); d.queue.writeBuffer(g.jb, 0, J); } }
       this.geometry(geo); if (geo.targets && n.weights) morph(d, geo, n.weights);
-      const b = geo.bounds, wc = m4.apply(n.world, b.center), sc = Math.max(Math.hypot(n.world[0], n.world[1], n.world[2]), Math.hypot(n.world[4], n.world[5], n.world[6]), Math.hypot(n.world[8], n.world[9], n.world[10])), rad = b.radius * sc * (n.skin ? 3 : 1);
-      const it2 = { n, geo, mat, g, wc, rad, skin: !!geo.joints && !!n.skin }; if (mat.alphaMode !== 'BLEND') opaqueAll.push(it2);
+      const b = geo.bounds; let wc = m4.apply(n.world, b.center); const sc = Math.max(Math.hypot(n.world[0], n.world[1], n.world[2]), Math.hypot(n.world[4], n.world[5], n.world[6]), Math.hypot(n.world[8], n.world[9], n.world[10])); let rad = b.radius * sc * (n.skin ? 3 : 1);
+      let ni = 0; if (n.instances) { ni = n.instanceCount; if (!n._ib) { const I = n.instances; let lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9], ms = 0;
+          for (let k = 0; k < ni; k++) { const o = k * 16; for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], I[o + 12 + a]); hi[a] = Math.max(hi[a], I[o + 12 + a]); } ms = Math.max(ms, Math.hypot(I[o], I[o + 1], I[o + 2]), Math.hypot(I[o + 4], I[o + 5], I[o + 6])); }
+          const c = lo.map((v, a) => (v + hi[a]) / 2); n._ib = { c, r: Math.hypot(hi[0] - c[0], hi[1] - c[1], hi[2] - c[2]) + b.radius * ms }; }
+        wc = m4.apply(n.world, n._ib.c); rad = n._ib.r * sc; }
+      const it2 = { n, geo, mat, g, wc, rad, ni, skin: !!geo.joints && !!n.skin }; if (mat.alphaMode !== 'BLEND') opaqueAll.push(it2);
       if (n.castShadow && mat.alphaMode !== 'BLEND') shadowDraws.push(it2);
       if (!planes.every(p => p[0] * wc[0] + p[1] * wc[1] + p[2] * wc[2] + p[3] > -rad)) continue;
       it2.dist = v3.len(v3.sub(wc, eye)); draws.push(it2);
@@ -1084,7 +1423,7 @@ class Renderer {
     const bindGeo = (p, x, shadow) => { const G = x.geo.gpu;
       if (shadow) { p.setVertexBuffer(0, G.p); p.setVertexBuffer(1, G.uv); if (x.skin) { p.setVertexBuffer(2, G.j); p.setVertexBuffer(3, G.w); } }
       else { [G.p, G.n, G.uv, G.t, G.c].forEach((b, i) => p.setVertexBuffer(i, b)); if (x.skin) { p.setVertexBuffer(5, G.j); p.setVertexBuffer(6, G.w); } }
-      if (G.i) { p.setIndexBuffer(G.i, 'uint32'); p.drawIndexed(G.n_i); } else p.draw(G.count); };
+      if (G.i) { p.setIndexBuffer(G.i, 'uint32'); p.drawIndexed(G.n_i, x.ni || 1); } else p.draw(G.count, x.ni || 1); };
     // 입자 움직이기
     if (parts.length) { const c = enc.beginComputePass(); c.setPipeline(this.partSim);
       for (const n of parts) { const P = n.particles, g = this.particles(P); g.acc += P.on ? P.rate * dt : 0; const cnt = Math.min(P.max, Math.floor(g.acc)); g.acc -= cnt; const start = g.head; g.head = (g.head + cnt) % P.max;
@@ -1101,48 +1440,64 @@ class Renderer {
       const p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this.lsViews[j.layer], depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
       p.setBindGroup(0, this.lsBG, [j.layer * 256]);
       for (const x of inR) {
-        p.setPipeline(this.pipeline('shadow', { skin: x.skin, mask: x.mat.alphaMode === 'MASK' })); p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, true); }
+        p.setPipeline(this.pipeline('shadow', { skin: x.skin, inst: !!x.ni, mask: x.mat.alphaMode === 'MASK' })); p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, true); }
       p.end(); }
     // 해 그림자
     for (let i = 0; i < CASCADES; i++) {
       const p = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: this.shadowViews[i], depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
       if (sun[1] > -.05) { p.setBindGroup(0, this.shadowBG, [i * 256]); const C = cas[i];
         for (const x of shadowDraws) { const q = m4.apply(C.lview, x.wc); if (Math.abs(q[0]) > C.r + x.rad || Math.abs(q[1]) > C.r + x.rad || -q[2] > 2 * C.r + C.back + x.rad) continue; // 이 단계 상자 밖이면 건너뜀
-          p.setPipeline(this.pipeline('shadow', { skin: x.skin, mask: x.mat.alphaMode === 'MASK' })); p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, true); } }
+          p.setPipeline(this.pipeline('shadow', { skin: x.skin, inst: !!x.ni, mask: x.mat.alphaMode === 'MASK' })); p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, true); } }
       p.end();
     }
+    // 반사 탐침 찍기 → 밉 → 거칠기별 거르기
+    if (probeJob) { const P = this.envSize; if (!this.probeBG) this.probeBG = this.probeFrames.map(b => this.makeFrameBG(this.whiteL, this.dummyDepth, b));
+      for (let f = 0; f < 6; f++) { const p = enc.beginRenderPass({ colorAttachments: [{ view: this.probeRaw.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: 0, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+          depthStencilAttachment: { view: this.probeDepth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
+        p.setBindGroup(0, this.probeBG[f]);
+        for (const x of opaqueAll) { p.setPipeline(this.pipeline('main', { refl: true, skin: x.skin, inst: !!x.ni, mask: x.mat.alphaMode === 'MASK', double: x.mat.doubleSided })); p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, false); }
+        p.setPipeline(this.skyPipeR); p.setBindGroup(1, this.skyBG[0]); p.draw(3); p.end(); }
+      const bl = this.blitPipe('rgba16float'), fv = (t, f, m) => t.createView({ dimension: '2d', baseArrayLayer: f, arrayLayerCount: 1, baseMipLevel: m, mipLevelCount: 1 });
+      for (let m = 1; m < this.envMips; m++) for (let f = 0; f < 6; f++) { const bg = d.createBindGroup({ layout: this.bglBlit, entries: [{ binding: 0, resource: fv(this.probeRaw, f, m - 1) }, { binding: 1, resource: this.samp.lin }] });
+        const p = enc.beginRenderPass({ colorAttachments: [{ view: fv(this.probeRaw, f, m), loadOp: 'clear', storeOp: 'store' }] }); p.setPipeline(bl); p.setBindGroup(0, bg); p.draw(3); p.end(); }
+      const data = new Float32Array(36 * 64), ebg = this.ebgOf(this.probeRaw); let slot = 0;
+      for (let m = 0; m < this.envMips; m++) for (let f = 0; f < 6; f++) { data.set([...sun, scene.sky.turbidity, f, m / (this.envMips - 1), P, 1], slot * 64);
+        const p = enc.beginRenderPass({ colorAttachments: [{ view: fv(this.probeCube, f, m), loadOp: 'clear', storeOp: 'store' }] }); p.setPipeline(this.envPipes.pre); p.setBindGroup(0, ebg, [(120 + slot) * 256]); p.draw(3); p.end(); slot++; }
+      d.queue.writeBuffer(this.envBuf, 120 * 256, data); }
+    // 복셀 간접광
+    if (GI) this.gi.update(enc, GI, eye, opaque);
     // 먼저 그리기(깊이·법선) → 구석 그늘 → 흐리기
     const useAO = this.ao && scene.ao !== false;
     if (useAO) { const p = enc.beginRenderPass({ colorAttachments: [{ view: this.preN.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [.5, 1, .5, 1] }],
         depthStencilAttachment: { view: this.preD.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } });
       p.setBindGroup(0, this.frameBGnoAO);
-      for (const x of opaque) { p.setPipeline(this.pipeline('pre', { skin: x.skin, mask: x.mat.alphaMode === 'MASK', double: x.mat.doubleSided })); p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, false); }
+      for (const x of opaque) { p.setPipeline(this.pipeline('pre', { skin: x.skin, inst: !!x.ni, mask: x.mat.alphaMode === 'MASK', double: x.mat.doubleSided })); p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, false); }
       p.end();
       [[this.aoA, this.aoPipe, 0], [this.aoB, this.blurPipe, 1], [this.aoA, this.blurPipe, 2]].forEach(([t, pipe, k]) => { const q = enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 1] }] });
         q.setPipeline(pipe); q.setBindGroup(0, this.frameBGnoAO); q.setBindGroup(1, this.aoBG[k]); q.draw(3); q.end(); }); }
     // 구름 (반 크기, 지난 화면과 섞기): k 번 그림을 읽어 1-k 번에 쓴다
     const ck = this.cloudI; this.cloudI ^= 1;
-    { const cu = new Float32Array(20); cu.set(this.prevVP || vp); cu[16] = this.frame; cu[17] = this.prevVP ? 1 : 0; d.queue.writeBuffer(this.cloudU, 0, cu);
+    { const cu = new Float32Array(20); cu.set(this.prevVP || vp); cu[16] = this.frame; cu[17] = this.prevVP ? 1 : 0; if (this.hdrOn) { cu[18] = scene.sky.hdriIntensity ?? 1; cu[19] = scene.sky.hdriRotation ?? 0; } d.queue.writeBuffer(this.cloudU, 0, cu);
       const p = enc.beginRenderPass({ colorAttachments: [{ view: this.cloudTex[1 - ck].createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
-      p.setPipeline(this.cloudPipe); p.setBindGroup(0, this.frameBGnoAO); p.setBindGroup(1, this.cloudBG[ck]); p.draw(3); p.end(); }
+      if (!this.hdrOn) { p.setPipeline(this.cloudPipe); p.setBindGroup(0, this.frameBGnoAO); p.setBindGroup(1, this.cloudBG[ck]); p.draw(3); } p.end(); }
     this.prevVP = vp;
     // 물 거울 화면: 수면 아래를 잘라 내고 위아래를 뒤집어 그린다(반 크기)
     if (scene.water) { const p = enc.beginRenderPass({ colorAttachments: [{ view: this.reflTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
         depthStencilAttachment: { view: this.reflDepth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
       p.setBindGroup(0, this.frameBGR); const pr = frustum(vpR);
       for (const x of opaqueAll) { if (x.wc[1] + x.rad < WL - .2 || !pr.every(q => q[0] * x.wc[0] + q[1] * x.wc[1] + q[2] * x.wc[2] + q[3] > -x.rad)) continue;
-        p.setPipeline(this.pipeline('main', { refl: true, skin: x.skin, mask: x.mat.alphaMode === 'MASK', double: x.mat.doubleSided })); p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, false); }
+        p.setPipeline(this.pipeline('main', { refl: true, skin: x.skin, inst: !!x.ni, mask: x.mat.alphaMode === 'MASK', double: x.mat.doubleSided })); p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, false); }
       p.setPipeline(this.skyPipeR); p.setBindGroup(1, this.skyBG[0]); p.draw(3); p.end(); }
     // 본 화면
     { const p = enc.beginRenderPass({ colorAttachments: [{ view: this.msaaTex.createView(), resolveTarget: this.hdrTex.createView(), loadOp: 'clear', storeOp: 'discard', clearValue: [0, 0, 0, 1] }],
         depthStencilAttachment: { view: this.depthTex.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
       p.setBindGroup(0, useAO ? this.frameBG : this.frameBGnoAO);
-      const drawList = list => { for (const x of list) { p.setPipeline(this.pipeline('main', { skin: x.skin, mask: x.mat.alphaMode === 'MASK', blend: x.mat.alphaMode === 'BLEND', double: x.mat.doubleSided }));
-        p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, false); this.stats.tris += (x.geo.index ? x.geo.index.length : x.geo.count) / 3; } };
+      const drawList = list => { for (const x of list) { p.setPipeline(this.pipeline('main', { skin: x.skin, inst: !!x.ni, mask: x.mat.alphaMode === 'MASK', blend: x.mat.alphaMode === 'BLEND', double: x.mat.doubleSided }));
+        p.setBindGroup(1, this.material(x.mat).bg); p.setBindGroup(2, x.g.bg); bindGeo(p, x, false); this.stats.tris += (x.geo.index ? x.geo.index.length : x.geo.count) / 3 * (x.ni || 1); } };
       drawList(opaque);
       p.setPipeline(this.skyPipe); p.setBindGroup(1, this.skyBG[1 - ck]); p.draw(3);
       if (scene.water) { const W = scene.water, u = new Float32Array(16 * 4 + 16), wv = waterWaves(W); u.set(wv.flat(), 0);
-        u.set([wv.length, this.time, W.level ?? 0, W.foam ?? .6, ...(W.deep || [.008, .07, .085]), 0, ...(W.absorb || [.55, .2, .14]), 0, Math.round(eye[0] / 4) * 4, Math.round(eye[2] / 4) * 4, 1, useAO ? 1 : 0], 64); u[64 + 14] = 2; // grid.z: 2 = 거울 화면 있음
+        u.set([wv.length, this.time, W.level ?? 0, W.foam ?? .6, ...(W.deep || [.008, .07, .085]), W.ripple ?? 1, ...(W.absorb || [.55, .2, .14]), 0, Math.round(eye[0] / 4) * 4, Math.round(eye[2] / 4) * 4, 1, useAO ? 1 : 0], 64); u[64 + 14] = 2; // grid.z: 2 = 거울 화면 있음
         d.queue.writeBuffer(this.waterU, 0, u); p.setPipeline(this.waterPipe); p.setBindGroup(1, this.waterBG); p.setVertexBuffer(0, this.waterMesh.vb); p.setIndexBuffer(this.waterMesh.ib, 'uint32'); p.drawIndexed(this.waterMesh.n); }
       drawList(blend);
       for (const n of parts) { const P = n.particles, g = P._gpu; p.setPipeline(P.additive ? this.partAdd : this.partPipe); p.setBindGroup(1, g.renBG); p.draw(6, P.max); }
@@ -1154,9 +1509,24 @@ class Renderer {
     if (useAO && vol > 0 && sun[1] > -.05) { d.queue.writeBuffer(this.volU, 0, new Float32Array([vol, scene.fog.shaftDistance || 120, .6, 0]));
       let p = enc.beginRenderPass({ colorAttachments: [{ view: this.volTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] }); p.setPipeline(this.volPipe); p.setBindGroup(0, this.frameBG); p.setBindGroup(1, this.volUBG); p.draw(3); p.end();
       p = enc.beginRenderPass({ colorAttachments: [{ view: this.hdrTex.createView(), loadOp: 'load', storeOp: 'store' }] }); p.setPipeline(this.volAdd); p.setBindGroup(0, this.volBG); p.draw(3); p.end(); }
+    // TAA
+    if (taaOn && useAO) { const k = this.taaK; this.taaK = 1 - k;
+      if (this.taaOK && lastVP) { const u = new Float32Array(36); u.set(ivp, 0); u.set(lastVP, 16); u.set([scene.taaBlend ?? .1, .3, 0, 0], 32); d.queue.writeBuffer(this.taaU, 0, u);
+        const p = enc.beginRenderPass({ colorAttachments: [{ view: this.taaTex[k].createView(), loadOp: 'clear', storeOp: 'store' }] }); p.setPipeline(this.taaPipe); p.setBindGroup(0, this.taaBG[k]); p.draw(3); p.end();
+        enc.copyTextureToTexture({ texture: this.taaTex[k] }, { texture: this.hdrTex }, [w, h]); }
+      else enc.copyTextureToTexture({ texture: this.hdrTex }, { texture: this.taaTex[k] }, [w, h]);
+      this.taaOK = true; } else this.taaOK = false;
+    // 피사계 심도 → 움직임 흐림 (먼저 그린 깊이가 있을 때)
+    if (useAO) { const D = scene.dof, mb = scene.motionBlur ?? .5, jobs = [];
+      if (D && D.on !== false) jobs.push([0, D.focus === 'auto' || D.focus == null ? -1 : D.focus, (D.aperture ?? 8) * h / 1080]);
+      if (mb > 0 && lastVP) jobs.push([1, 0, 0]);
+      jobs.forEach(([kind, f, ap], i) => { const u = new Float32Array(40); u.set(ivp, 0); u.set(lastVP || vp, 16); u.set([f, ap, mb * Math.min(1, (1 / 60) / Math.max(dt, 1e-3)), camera.near, kind, 0, 0, 0], 32); d.queue.writeBuffer(this.cineU[i], 0, u);
+        const p = enc.beginRenderPass({ colorAttachments: [{ view: this.fxTex.createView(), loadOp: 'clear', storeOp: 'store' }] }); p.setPipeline(this.cinePipe); p.setBindGroup(0, this.cineBG[i]); p.draw(3); p.end();
+        enc.copyTextureToTexture({ texture: this.fxTex }, { texture: this.hdrTex }, [w, h]); }); }
     // 번짐 → 마무리
     const pass = (view, pipe, bg, load = 'clear') => { const p = enc.beginRenderPass({ colorAttachments: [{ view, loadOp: load, storeOp: 'store', clearValue: [0, 0, 0, 1] }] }); p.setPipeline(pipe); p.setBindGroup(0, bg); p.draw(3); p.end(); };
     d.queue.writeBuffer(this.postBuf[2], 0, new Float32Array([0, this.bloom, scene.exposure, this.time]));
+    { const g = scene.grade || {}; d.queue.writeBuffer(this.gradeBuf, 0, new Float32Array([g.temperature ?? 0, g.tint ?? 0, g.saturation ?? 1, g.contrast ?? 1, ...(g.lift || [0, 0, 0]), g.vignette ?? .22, ...(g.gain || [1, 1, 1]), g.grain ?? .015])); }
     this.bloomTex.forEach((t, i) => pass(t.createView(), this.postPipes.down, this.downBG[i]));
     { const ae = scene.autoExposure; d.queue.writeBuffer(this.expoU, 0, new Float32Array([this.frame > 1 ? dt : 0, ae.key, ae.amount, ae.on ? 1 + (ae.min ?? .04) : 0])); const c = enc.beginComputePass(); c.setPipeline(this.expoPipe); c.setBindGroup(0, this.expoBG); c.dispatchWorkgroups(1); c.end(); }
     for (let i = this.bloomTex.length - 1; i > 0; i--) pass(this.bloomTex[i - 1].createView(), this.postPipes.up, this.upBG[i], 'load');
@@ -1192,12 +1562,12 @@ const opts_ao = o => o.ao ?? true;
 
 // 파도 묶음: 바람 방향 둘레로 퍼진 거스트너 파도 12겹 (sea 0 잔잔 ~ 1 거침). 같은 식을 waterHeight 에서 쓴다
 function waterWaves(W) {
-  if (W._key === W.sea + ',' + W.wind) return W._waves;
+  if (W._key === W.sea + ',' + W.wind + ',' + W.steep) return W._waves;
   const sea = W.sea ?? .3, wd = Math.atan2((W.wind || [1, 0])[1], (W.wind || [1, 0])[0]), out = []; let sd = 7;
   const rnd = () => (sd = sd * 16807 % 2147483647) / 2147483647;
-  for (let i = 0; i < 12; i++) { const L = (8 + 70 * sea) * Math.pow(.72, i), a = wd + (rnd() - .5) * 2.2 * (i / 12 + .25), amp = L * (.012 + .028 * sea) * (1 - i / 16);
+  for (let i = 0; i < 12; i++) { const L = (8 + 70 * sea) * Math.pow(.72, i), a = wd + (rnd() - .5) * 2.2 * (i / 12 + .25), amp = L * (.012 + .028 * sea) * (1 - i / 16) * (W.steep ?? 1);
     out.push([Math.cos(a), Math.sin(a), L, amp]); }
-  W._key = W.sea + ',' + W.wind; W._waves = out; return out;
+  W._key = W.sea + ',' + W.wind + ',' + W.steep; W._waves = out; return out;
 }
 // 물 높이(배 띄우기 등): 셰이더와 같은 식을 몇 번 되짚어 x,z 에서의 높이를 구한다
 function waterHeight(W, x, z, t) {
@@ -1313,16 +1683,20 @@ void main() {
   if (nls > 0. && uSunCol.r + uSunCol.g > 0.) { float sh = sunShadow(vWP, ng) * smoothstep(-.05, .05, dot(ng, Ls));
     vec3 H = normalize(V + Ls); vec3 Fr = F_Schlick(f0, max(dot(V, H), 0.));
     col += uSunCol.rgb * nls * sh * (dif * (1. - Fr) / PI + D_GGX(max(dot(N, H), 0.), a) * V_Smith(nv, nls, a) * Fr); }
+  vec3 fill = vec3(0.); // 간이 간접광: 전등 빛이 둘레 면에서 튕겨 오는 몫(그림자 없음, 넓게)
   for (int i = 0; i < ${NL}; i++) { if (i >= uNL) break;
     vec4 lp = uL[i * 4], lc = uL[i * 4 + 1], ld = uL[i * 4 + 2], le = uL[i * 4 + 3];
     vec3 d = lp.xyz - vWP; float dist2 = dot(d, d); float r = lp.w; if (dist2 > r * r) continue;
-    vec3 L = d * inversesqrt(dist2); float nl = dot(N, L); if (nl <= 0.) continue;
+    vec3 L = d * inversesqrt(dist2); float nl = dot(N, L);
     float x = dist2 / (r * r); float att = 1. - x * x; att = att * att / max(dist2, .01);
     if (lc.w > .5) att *= smoothstep(ld.w, le.x, dot(-L, ld.xyz));
+    fill += lc.rgb * (1. - x) * (1. - x) / max(dist2 + 4., 1.) * (.6 - .4 * nl);
+    if (nl <= 0.) continue;
     vec3 H = normalize(V + L); vec3 Fr = F_Schlick(f0, max(dot(V, H), 0.));
     col += lc.rgb * att * nl * (dif * (1. - Fr) / PI + D_GGX(max(dot(N, H), 0.), a) * V_Smith(nv, nl, a) * Fr); }
   vec3 R = reflect(-V, N); vec2 lut = envBRDF(rough, nv);
   vec3 spec = textureLod(tEnv, R, rough * (uFog.z - 1.)).rgb; vec3 irr = texture(tIrr, N).rgb;
+  irr += (fill * .12 + uSunCol.rgb * max(Ls.y, 0.) * (.5 - .5 * N.y) * .06) * uWeather.w / PI; // 땅에서 튕긴 해, 전등 채움광
   vec3 Fss = f0 * lut.x + lut.y; float Ems = 1. - (lut.x + lut.y); vec3 Favg = f0 + (1. - f0) / 21.; vec3 Fms = Fss * Favg / (1. - Ems * Favg);
   float hz = min(1. + dot(R, ng), 1.);
   col += (Fss * spec * hz * hz + (Fms * Ems + dif * (1. - Fss - Fms * Ems)) * irr) * ao;
@@ -1572,7 +1946,7 @@ class GLRenderer {
     const nl = Math.min(lights.length, NL), L = new Float32Array(NL * 16);
     for (let i = 0; i < nl; i++) { const n = lights[i], l = n.light, p = n.worldPos(), dir = v3.norm([-n.world[8], -n.world[9], -n.world[10]]), k = l.intensity;
       L.set([...p, l.range, l.color[0] * k, l.color[1] * k, l.color[2] * k, l.type === 'spot' ? 1 : 0, ...dir, Math.cos(l.outer), Math.cos(l.inner), 0, 0, 0], i * 16); }
-    const common = { uEye: [...eye, this.time], uSunDir: [...sun, 0], uSunCol: [...sunCol, 0], uFog: [scene.fog.density * (1 + storm * 6 + snow * 4), 1 / Math.max(1, scene.fog.height), this.envMips, 0], uWeather: [Math.max(rain, scene.weather.wet || 0), night, snow, 0], tEnv: this.env, tIrr: this.irr };
+    const common = { uEye: [...eye, this.time], uSunDir: [...sun, 0], uSunCol: [...sunCol, 0], uFog: [scene.fog.density * (1 + storm * 6 + snow * 4), 1 / Math.max(1, scene.fog.height), this.envMips, 0], uWeather: [Math.max(rain, scene.weather.wet || 0), night, snow, scene.gi === false ? 0 : (scene.gi?.intensity ?? 1)], tEnv: this.env, tIrr: this.irr };
     const frameVals = { ...common, uVP: vp, uShadowVP: svp, uShadow: [texel, r * 1.6, 1 / this.shadowSize, 0], tShadow: this.shadowTex, uL: L, uNL: nl };
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.msFBO); gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.depthFunc(gl.LEQUAL);
     const drawList = (list, blendOn) => { for (const x of list) { const m = x.mat, o = { mask: m.alphaMode === 'MASK', blend: blendOn };
@@ -1620,6 +1994,8 @@ class Node {
   traverse(f) { if (f(this) === false) return; for (const c of this.children) c.traverse(f); }
   find(name) { let r = null; this.traverse(n => { if (!r && n.name === name) r = n; return !r; }); return r; }
   at(x, y, z) { this.position = [x, y, z]; return this; }
+  // 같은 모양을 여러 개: 행렬(4×4, 열 우선) n 개를 이어 붙인 Float32Array. 바꾼 뒤 다시 부르면 GPU 로 다시 보낸다
+  setInstances(m) { this.instances = m; this.instanceCount = m.length / 16; this.instanceVersion = (this.instanceVersion || 0) + 1; return this; }
   turn(yaw = 0, pitch = 0, roll = 0) { this.rotation = quat.euler(yaw, pitch, roll); return this; }
   size(s) { this.scale = typeof s === 'number' ? [s, s, s] : s; return this; }
   updateWorld(parent) {
@@ -1660,11 +2036,20 @@ class Material {
     this.normalScale = o.normalScale ?? 1; this.occlusionStrength = o.occlusionStrength ?? 1;
     this.alphaMode = o.alphaMode || 'OPAQUE'; this.alphaCutoff = o.alphaCutoff ?? .5; this.doubleSided = !!o.doubleSided;
     this.uvScale = o.uvScale || [1, 1];
+    this.wind = o.wind ?? 0; // 바람에 흔들림(풀·잎: 0.05~0.3, 제 좌표 y 가 높을수록 크게)
+    this.parallax = o.parallax ?? 0; // 시차 깊이(무늬 한 장 기준), maps.height 와 함께
     // 지도: base(색), mr(G=거칠기 B=금속), normal, emissive, occlusion(R)
-    this.maps = Object.assign({ base: null, mr: null, normal: null, emissive: null, occlusion: null }, o.maps);
+    this.maps = Object.assign({ base: null, mr: null, normal: null, emissive: null, occlusion: null, height: null }, o.maps);
     this.gpu = null; this.version = 0;
   }
   changed() { this.version++; }
+}
+// 높이 지도 만들기: 사진의 밝기를 높이로(줄눈·틈이 어두운 벽돌·돌바닥에 맞다). source = ImageBitmap/캔버스
+function heightMap(source, { invert = false, contrast = 1.6, size = 512, blur = 1 } = {}) {
+  const c = new OffscreenCanvas(size, size), g = c.getContext('2d'); g.filter = `blur(${blur}px)`; g.drawImage(source, 0, 0, size, size);
+  const im = g.getImageData(0, 0, size, size), D = im.data; let mean = 0; for (let i = 0; i < D.length; i += 4) mean += D[i] * .3 + D[i + 1] * .59 + D[i + 2] * .11; mean /= D.length / 4;
+  for (let i = 0; i < D.length; i += 4) { let v = ((D[i] * .3 + D[i + 1] * .59 + D[i + 2] * .11) - mean) * contrast + 128; if (invert) v = 255 - v; v = Math.max(0, Math.min(255, v)); D[i] = D[i + 1] = D[i + 2] = v; D[i + 3] = 255; }
+  g.putImageData(im, 0, 0); return new Texture(c, { srgb: false });
 }
 
 // 모양 데이터: 위치·법선·좌표·접선(+뼈대 영향)
@@ -1686,6 +2071,10 @@ class Mesh {
 }
 
 const meshNode = (geometry, material, name = '') => { const n = new Node(name); n.mesh = new Mesh([{ geometry, material }]); return n; };
+// 위치·방향·크기 목록으로 여러 개 만들기: [{ p:[x,y,z], yaw, s }]
+const instancedNode = (geometry, material, list, name = '') => { const n = meshNode(geometry, material, name), M = new Float32Array(list.length * 16);
+  list.forEach((o, i) => { const c = Math.cos(o.yaw || 0), s = Math.sin(o.yaw || 0), k = o.s ?? 1, sc = Array.isArray(k) ? k : [k, k, k], p = o.p;
+    M.set([c * sc[0], 0, -s * sc[0], 0, 0, sc[1], 0, 0, s * sc[2], 0, c * sc[2], 0, p[0], p[1], p[2], 1], i * 16); }); return n.setInstances(M); };
 
 // 조명: point(전구), spot(원뿔). 세기는 칸델라에 가까운 단위, range 는 빛이 닿는 거리
 class Light {
@@ -1808,8 +2197,17 @@ class Engine {
       if (opts.backend === 'webgpu') throw err; console.warn('WebGPU 실패, WebGL2 로 그립니다:', err.message);
       const c = canvas.cloneNode(); canvas.replaceWith(c); canvas = c; } }
     if (!e.renderer) { e.renderer = GLRenderer.create(canvas, opts); e.backend = 'webgl2'; }
+    e.autoQuality = opts.autoQuality !== false; e.baseRatio = e.renderer.pixelRatio;
     e.canvas = canvas; e.scene = new Scene(); e.camera = new Camera(opts.camera); e.controls = new OrbitControls(canvas, e.camera, opts.orbit); return e; }
-  constructor() { this.animators = []; this.updates = []; this.time = 0; this.fps = 0; }
+  constructor() { this.animators = []; this.updates = []; this.time = 0; this.fps = 0; this.quality = 0; this.qAvg = 1 / 60; this.qT = 0; }
+  // 화질 단계 0(최고)~3: 화면 해상도와 간접광 갱신 간격
+  setQuality(q) { this.quality = q = clamp(q, 0, 3); const R = this.renderer;
+    R.pixelRatio = this.baseRatio * [1, .85, .7, .55][q]; R.giEvery = [2, 3, 6, 12][q]; }
+  // 느리면(평균 22ms 넘게 2초) 한 단계 내리고, 여유 있으면(15ms 아래 5초) 올린다
+  adapt(dt) { if (!this.autoQuality || dt <= 0) return; this.qAvg += (dt - this.qAvg) * .05; this.qT += dt;
+    if (this.qAvg > .022 && this.qT > 2 && this.quality < 3) { this.setQuality(this.quality + 1); this.qT = 0; }
+    else if (this.qAvg < .015 && this.qT > 5 && this.quality > 0) { this.setQuality(this.quality - 1); this.qT = 0; }
+    else if (this.qAvg >= .015 && this.qAvg <= .022) this.qT = Math.min(this.qT, 1); }
   onUpdate(f) { this.updates.push(f); return this; }
   // 걷기 켜기/끄기. 처음 켤 때 opts 로 시작 위치 등을 준다 (WalkControls 참고)
   walk(on = true, opts = {}) { if (!this.walker) this.walker = new WalkControls(this.canvas, this.camera, this.scene, opts); this.walker.enabled = on; this.mode = on ? 'walk' : 'orbit'; return this.walker; }
@@ -1820,7 +2218,7 @@ class Engine {
   }
   start() {
     let last = performance.now(), acc = 0, n = 0;
-    const loop = t => { const dt = Math.min(.1, (t - last) / 1000); last = t; acc += dt; n++; if (acc > 1) { this.fps = n / acc; acc = 0; n = 0; } this.step(dt); this.raf = requestAnimationFrame(loop); };
+    const loop = t => { const dt = Math.min(.1, (t - last) / 1000); last = t; acc += dt; n++; if (acc > 1) { this.fps = n / acc; acc = 0; n = 0; } if (n > 0) this.adapt(dt); this.step(dt); this.raf = requestAnimationFrame(loop); };
     this.raf = requestAnimationFrame(loop); return this;
   }
   stop() { cancelAnimationFrame(this.raf); }
@@ -2070,6 +2468,101 @@ class Animator {
   }
 }
 
+// ---- decal.js ----
+// 데칼: 상자 안에 들어온 장면 표면을 잘라 얇은 판을 만들고, 그 위에 그림(얼룩·자국·낙서·물웅덩이)을 붙인다
+// 재질 그대로 빛·그림자·간접광을 받는다. 정지한 물체에만(뼈대·인스턴싱 물체 제외)
+
+
+
+// o: { position:[x,y,z], normal:[0,1,0](붙일 면 쪽), size:[가로,세로,깊이], angle(면 둘레 회전), material, offset(띄움 m), maxAngle(이보다 비스듬한 면은 뺌, 라디안), filter(node→bool) }
+function decal(scene, o) {
+  const p = o.position, n = v3.norm(o.normal || [0, 1, 0]), sz = o.size || [1, 1, 1], hw = sz[0] / 2, hh = sz[1] / 2, hd = (sz[2] ?? Math.max(sz[0], sz[1])) / 2;
+  const off = o.offset ?? .004, cosMax = Math.cos(o.maxAngle ?? 1.35), ang = o.angle || 0;
+  // 데칼 좌표: x=가로, y=세로, z=면 법선
+  let t = v3.cross(Math.abs(n[1]) > .95 ? [0, 0, 1] : [0, 1, 0], n); t = v3.norm(t); let b = v3.cross(n, t);
+  const c = Math.cos(ang), s = Math.sin(ang); [t, b] = [v3.add(v3.scale(t, c), v3.scale(b, s)), v3.sub(v3.scale(b, c), v3.scale(t, s))];
+  const toL = q => { const d = v3.sub(q, p); return [v3.dot(d, t), v3.dot(d, b), v3.dot(d, n)]; };
+  const toW = q => v3.add(p, v3.add(v3.scale(t, q[0]), v3.add(v3.scale(b, q[1]), v3.scale(n, q[2]))));
+  const rad = Math.hypot(hw, hh, hd), P = [], N = [], U = [];
+  const planes = [[0, 1, hw], [0, -1, hw], [1, 1, hh], [1, -1, hh], [2, 1, hd], [2, -1, hd]]; // 축·방향·한계: sg*x <= lim
+  scene.traverse(nd => {
+    if (!nd.visible) return false; if (nd.isDecal) return false;
+    if (!nd.mesh || nd.skin || nd.instances || (o.filter && !o.filter(nd))) return;
+    const W = nd.world, NM = m4.normal(W);
+    for (const pr of nd.mesh.primitives) {
+      if (pr.material && pr.material.alphaMode === 'BLEND') continue;
+      const g = pr.geometry, bd = g.bounds, sc = Math.max(Math.hypot(W[0], W[1], W[2]), Math.hypot(W[4], W[5], W[6]), Math.hypot(W[8], W[9], W[10]));
+      if (v3.len(v3.sub(m4.apply(W, bd.center), p)) > bd.radius * sc + rad) continue;
+      const G = g.position, GN = g.normal, I = g.index, cnt = I ? I.length : g.count;
+      const vert = i => { const q = toL(m4.apply(W, [G[i * 3], G[i * 3 + 1], G[i * 3 + 2]]));
+        const wn = GN ? v3.norm([NM[0] * GN[i * 3] + NM[4] * GN[i * 3 + 1] + NM[8] * GN[i * 3 + 2], NM[1] * GN[i * 3] + NM[5] * GN[i * 3 + 1] + NM[9] * GN[i * 3 + 2], NM[2] * GN[i * 3] + NM[6] * GN[i * 3 + 1] + NM[10] * GN[i * 3 + 2]]) : null; return { q, wn }; };
+      for (let k = 0; k < cnt; k += 3) {
+        const ia = I ? I[k] : k, ib = I ? I[k + 1] : k + 1, ic = I ? I[k + 2] : k + 2;
+        let poly = [vert(ia), vert(ib), vert(ic)];
+        // 빨리 거르기: 세 점이 모두 같은 면 바깥이면 버림
+        let out = false; for (const [ax, sg, lim] of planes) if (poly.every(v => sg * v.q[ax] > lim)) { out = true; break; } if (out) continue;
+        const fn = v3.norm(v3.cross(v3.sub(poly[1].q, poly[0].q), v3.sub(poly[2].q, poly[0].q))); // 데칼 좌표에서 면 법선(z 가 데칼 쪽)
+        if (!isFinite(fn[2])) continue;
+        const facing = fn[2]; if (Math.abs(facing) < cosMax) continue; // 너무 비스듬한 면
+        if (facing < 0) { if (!pr.material?.doubleSided) continue; }
+        for (const v of poly) if (!v.wn) v.wn = toW([fn[0], fn[1], fn[2]]).map((x, i) => x - p[i]);
+        // 여섯 면으로 자르기(서덜랜드-호지먼)
+        for (const [ax, sg, lim] of planes) {
+          if (poly.length < 3) break; const r = [];
+          for (let i = 0; i < poly.length; i++) { const A = poly[i], B = poly[(i + 1) % poly.length], da = lim - sg * A.q[ax], db = lim - sg * B.q[ax];
+            if (da >= 0) r.push(A); if ((da >= 0) !== (db >= 0)) { const f = da / (da - db); r.push({ q: v3.lerp(A.q, B.q, f), wn: v3.norm(v3.lerp(A.wn, B.wn, f)) }); } }
+          poly = r;
+        }
+        if (poly.length < 3) continue;
+        const flip = facing < 0;
+        for (let i = 1; i + 1 < poly.length; i++) for (const v of flip ? [poly[0], poly[i + 1], poly[i]] : [poly[0], poly[i], poly[i + 1]]) {
+          const wn = flip ? v3.scale(v.wn, -1) : v.wn, w = v3.add(toW(v.q), v3.scale(wn, off));
+          P.push(w[0], w[1], w[2]); N.push(wn[0], wn[1], wn[2]); U.push(v.q[0] / sz[0] + .5, .5 - v.q[1] / sz[1]);
+        }
+      }
+    }
+  });
+  const node = meshNode(null, o.material, o.name || 'decal'); node.isDecal = true; node.castShadow = false;
+  if (!P.length) { node.mesh = null; return node; }
+  const g = new Geometry({ position: new Float32Array(P), normal: new Float32Array(N), uv: new Float32Array(U), index: new Uint32Array(P.length / 3).map((_, i) => i) });
+  computeTangents(g); node.mesh.primitives[0].geometry = g; return node;
+}
+
+// ---- hdr.js ----
+// 360° 하늘 사진(.hdr, Radiance RGBE)을 읽는다 → 배경·하늘 빛·반사에 쓴다 (scene.sky.hdri)
+
+const f2h = (() => { const f = new Float32Array(1), u = new Uint32Array(f.buffer);
+  return v => { f[0] = v; const x = u[0], s = (x >>> 16) & 0x8000; let e = ((x >>> 23) & 0xff) - 112, m = x & 0x7fffff;
+    if (e <= 0) return s; if (e >= 31) return s | 0x7bff; return s | (e << 10) | (m >>> 13); }; })();
+
+// 결과: { width, height, mips:[{w,h,data(Uint16 반정밀 rgba)}], sun:{azimuth, elevation}, version }
+async function loadHDR(src) {
+  const b = new Uint8Array(typeof src === 'string' ? await fetchBytes(src) : src);
+  let o = 0; const line = () => { let s = ''; while (b[o] !== 10) s += String.fromCharCode(b[o++]); o++; return s; };
+  if (!line().startsWith('#?')) throw new Error('HDR 파일이 아닙니다');
+  while (line() !== ''); const dm = line().split(' '), H = +dm[1], W = +dm[3];
+  const rgbe = new Uint8Array(W * H * 4), row = new Uint8Array(W * 4);
+  for (let y = 0; y < H; y++) {
+    if (b[o] === 2 && b[o + 1] === 2 && !(b[o + 2] & 0x80)) { o += 4;
+      for (let c = 0; c < 4; c++) for (let x = 0; x < W;) { let n = b[o++]; if (n > 128) { n -= 128; row.fill(b[o++], c * W + x, c * W + x + n); } else { row.set(b.subarray(o, o + n), c * W + x); o += n; } x += n; }
+      for (let x = 0; x < W; x++) for (let c = 0; c < 4; c++) rgbe[(y * W + x) * 4 + c] = row[c * W + x];
+    } else { rgbe.set(b.subarray(o, o + W * 4), y * W * 4); o += W * 4; }
+  }
+  // 실수로 풀기 + 가장 밝은 곳(해) 찾기
+  let F = new Float32Array(W * H * 4), best = 0, bi = 0;
+  for (let i = 0, n = W * H; i < n; i++) { const e = rgbe[i * 4 + 3], k = e ? Math.pow(2, e - 136) : 0, r = rgbe[i * 4] * k, g = rgbe[i * 4 + 1] * k, bl = rgbe[i * 4 + 2] * k;
+    F[i * 4] = r; F[i * 4 + 1] = g; F[i * 4 + 2] = bl; F[i * 4 + 3] = 1; const l = r + g + bl; if (l > best) { best = l; bi = i; } }
+  const u = (bi % W + .5) / W, v = (Math.floor(bi / W) + .5) / H, phi = (u - .5) * 2 * Math.PI, th = v * Math.PI;
+  const sun = { azimuth: phi, elevation: Math.PI / 2 - th };
+  // 밉: 2×2 평균
+  const mips = []; let w = W, h = H;
+  for (;;) { const D = new Uint16Array(w * h * 4); for (let i = 0; i < D.length; i++) D[i] = f2h(Math.min(F[i], 60000)); mips.push({ w, h, data: D });
+    if (w <= 8 || h <= 4) break; const w2 = w >> 1, h2 = h >> 1, G = new Float32Array(w2 * h2 * 4);
+    for (let y = 0; y < h2; y++) for (let x = 0; x < w2; x++) for (let c = 0; c < 4; c++) { const a = ((y * 2) * w + x * 2) * 4 + c; G[(y * w2 + x) * 4 + c] = (F[a] + F[a + 4] + F[a + w * 4] + F[a + w * 4 + 4]) * .25; }
+    F = G; w = w2; h = h2; }
+  return { width: W, height: H, mips, sun, version: 1 };
+}
+
 // ---- index.js ----
 // 엔진 입구: 장면 파일은 여기서 꺼내 쓴다 (한 파일로 묶으면 ENGINE2 로 들어간다)
 
@@ -2082,7 +2575,9 @@ class Animator {
 
 
 
-return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, MESH, SHADOW, SKY, POST, EXPOSURE, SSAO, WATER, RAIN, SNOW, VOLUME, PARTICLE_SIM, PARTICLE, Renderer, sunColor, waterWaves, waterHeight, GLRenderer, Node, Scene, Texture, Material, Geometry, Mesh, meshNode, Light, lightNode, Particles, particleNode, raycast, WalkControls, Camera, OrbitControls, Engine, box, plane, sphere, cylinder, computeTangents, fetchBytes, loadGLTF, Animator };
+
+
+return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, GI_TRACE, MESH, SHADOW, SKY, POST, EXPOSURE, SSAO, WATER, RAIN, SNOW, VOLUME, PARTICLE_SIM, PARTICLE, TAA, CINE, VoxelGI, Renderer, sunColor, waterWaves, waterHeight, GLRenderer, Node, Scene, Texture, Material, heightMap, Geometry, Mesh, meshNode, instancedNode, Light, lightNode, Particles, particleNode, raycast, WalkControls, Camera, OrbitControls, Engine, box, plane, sphere, cylinder, computeTangents, fetchBytes, loadGLTF, Animator, decal, loadHDR };
 })();
 </script>
 <script>
@@ -2106,7 +2601,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
   #poi.on{display:block} #poi button{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;font:inherit;font-size:14px;color:#fff;background:none;border:0;border-bottom:1px solid rgba(255,255,255,.08);padding:10px 8px;cursor:pointer}
   #poi button span:last-child{color:#9fb0c6;white-space:nowrap} #poi i{font-style:normal;display:inline-block;width:9px;height:9px;border-radius:5px;margin-right:6px}
   #credit{position:fixed;right:8px;bottom:2px;font-size:10px;color:rgba(255,255,255,.55);pointer-events:none;z-index:2}
-  #info{max-width:60vw}
+  #info{max-width:60vw} #wx{position:fixed;left:12px;top:calc(max(12px,env(safe-area-inset-top)) + 30px);max-width:min(560px,calc(100vw - 24px));padding:6px 10px;border-radius:8px;background:rgba(10,18,30,.55);font-size:12px;line-height:1.45;pointer-events:none;z-index:2} #wx:empty{display:none}
   </style>`);
   document.body.insertAdjacentHTML('beforeend', `<div id="start"><div class="box">
     <h1>내 주변 3D</h1><p>지금 있는 곳 주변 수백 m의 건물·길·물·가게를 오픈스트리트맵 자료로 바로 3D로 만듭니다.</p>
@@ -2115,7 +2610,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
     <div class="row"><input id="ll" placeholder="위도, 경도 (예: 37.5665, 126.9780)" inputmode="decimal"><button id="llgo">열기</button></div>
     <div id="err"></div>
     <small>위치는 이 화면 안에서만 쓰고 저장하지 않습니다. 지도 자료를 받으려고 약 100m 단위로 뭉갠 좌표만 지도 서버(오픈스트리트맵 Overpass·지형 타일)에 보냅니다.</small>
-  </div></div><div id="poi"></div><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles</div>`);
+  </div></div><div id="poi"></div><div id="wx"></div><div id="credit">© OpenStreetMap 기여자 · 지형 Mapzen/AWS Terrain Tiles · 날씨 Open-Meteo</div>`);
   const err = t => { $('err').textContent = t; };
 
   // ---------- 엔진 ----------
@@ -2128,7 +2623,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
     b.style.cssText = 'position:fixed;left:10px;right:10px;top:50px;z-index:9;background:#3a1414;color:#ffd9cf;padding:12px;border-radius:10px;font-size:13px;line-height:1.5';
     b.textContent = '오류: ' + m + ' (' + eng.backend + ')'; const bt = document.createElement('button'); bt.textContent = '가벼운 모드로 다시 열기'; bt.style.cssText = 'display:block;margin-top:8px;font:inherit;padding:8px 12px;border-radius:8px'; bt.onclick = retry; if (eng.backend === 'webgpu') b.append(bt); };
   addEventListener('error', e => showErr(e.message)); addEventListener('unhandledrejection', e => showErr(e.reason?.message || String(e.reason)));
-  S.fog = { density: .0006, height: 80, shafts: .6 }; S.moon = { color: [.55, .7, 1], intensity: .05 }; S.shadowDistance = 140; S.clouds.coverage = .35;
+  S.fog = { density: .0006, height: 80, shafts: .6 }; S.gi = false; S.grade = { temperature: .05, saturation: 1.05, contrast: 1.04, vignette: .18 }; S.moon = { color: [.55, .7, 1], intensity: .05 }; S.shadowDistance = 140; S.clouds.coverage = .35;
 
   // ---------- 재료 ----------
   const img = async (n, srgb = true) => new Texture(await createImageBitmap(new Blob([await fetchBytes(n)]), { colorSpaceConversion: 'none' }), { srgb });
@@ -2298,7 +2793,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
     const t0 = performance.now(); seed = 11;
     const kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110540, P = g => g.map(p => [(p.lon - lon) * kx, -(p.lat - lat) * ky]);
     say('지형 높이를 받는 중…');
-    let H0 = (x, z) => 0; try { H0 = await elevation(lat, lon, kx, ky); } catch (e) { console.warn('지형 없음', e); }
+    let H0 = (x, z) => 0, hasElev = false; try { H0 = await elevation(lat, lon, kx, ky); hasElev = true; } catch (e) { console.warn('지형 없음', e); }
     // 지형을 격자로 (반경 R2), 기준 높이 = 가운데
     const GN = Math.ceil(2 * R2 / CELL) + 1, GO = -R2, hs = new Float32Array(GN * GN); const href = H0(0, 0);
     for (let j = 0; j < GN; j++) for (let i = 0; i < GN; i++) hs[j * GN + i] = H0(GO + i * CELL, GO + j * CELL) - href;
@@ -2317,7 +2812,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
         /grass|meadow|grassland|village_green|recreation_ground|cemetery/.test(t.landuse || t.natural || '') || /garden|pitch|playground/.test(t.leisure || '') ? 1 : t.leisure === 'park' ? 6 : /parking|school/.test(t.amenity || '') ? 5 : -1;
       if (kind < 0) continue; for (const r of ringsOf(e)) { e._k = kind; (kind === 4 ? waterPolys : []).push(r); const hl = holesOf(e); fill(cls, r, v => kind === 6 ? (v === 0 ? 1 : v) : kind === 4 ? 4 : (v === 4 ? 4 : kind), hl); } }
     // 바다: 고도 0 아래는 물
-    for (let j = 0; j < cls.n; j++) for (let i = 0; i < cls.n; i++) if (hs[j * GN + i] + href < .3 && hs[(j + 1) * GN + i + 1] + href < .3 && href > -50) cls.a[j * cls.n + i] = 4;
+    let seaCells = 0; if (hasElev) for (let j = 0; j < cls.n; j++) for (let i = 0; i < cls.n; i++) if (hs[j * GN + i] + href < .3 && hs[(j + 1) * GN + i + 1] + href < .3 && href > -50) { cls.a[j * cls.n + i] = 4; seaCells++; }
     // 물 높이: 물 칸 둘레 높이의 낮은 쪽. 물 아래는 파고, 물보다 낮은 땅은 물 위로 올린다
     let level = null; { const wh = []; for (let j = 0; j < cls.n; j++) for (let i = 0; i < cls.n; i++) if (cls.a[j * cls.n + i] === 4) wh.push(hs[j * GN + i]);
       if (wh.length > 20) { wh.sort((a, b) => a - b); level = wh[Math.floor(wh.length * .25)];
@@ -2420,7 +2915,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
 
     // 장면에 넣기
     if (world) S.remove(world); world = new Node('world'); finish(world); groundNodes.forEach(n => world.add(n)); S.add(world);
-    S.water = level != null ? { level: level + .05, sea: .05, wind: [1, .4], foam: .2 } : null;
+    S.water = level != null ? { level: level + .05, sea: .05, wind: [1, .4], foam: .2, steep: .6, ripple: .5 } : null;
     // 가로등 빛: 가까운 것부터 최대 120개
     lamps.sort((a, b) => Math.hypot(a[0], a[2]) - Math.hypot(b[0], b[2]));
     const lampNodes = lamps.slice(0, PHONE ? 16 : 40).map(p => { const n = lightNode({ type: 'spot', color: [1, .8, .55], intensity: 0, range: 18, inner: .5, outer: 1.1 }).at(...p).turn(0, -Math.PI / 2); world.add(n); return n; });
@@ -2452,24 +2947,56 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
     const groundAt = (x, z, fromY) => { let y = hAt(x, z); if (level != null && y < level) y = level - 1.3; // 물속은 어깨까지
       for (const b of bridges) for (let k = 0; k + 1 < b.pts.length; k++) { const a = b.pts[k], c = b.pts[k + 1], dx = c[0] - a[0], dz = c[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2));
         if (Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z) < b.w / 2) { const by = b.ys[k] + (b.ys[k + 1] - b.ys[k]) * t; if (by > y && by < fromY + .5) y = by; } } return y; };
-    place = { lat, lon, hAt, groundAt, blocked, list, labels, lampNodes, level, roads, nb: blds.length, nt };
+    place = { isSea: seaCells > 150, baseLevel: level, lat, lon, hAt, groundAt, blocked, list, labels, lampNodes, level, roads, nb: blds.length, nt };
     // 걷기 시작점: 가운데에서 가장 가까운 길
     let sp = [0, 0], best = 1e9, sy = 0; for (const r of roads) if (r.pts) for (let k = 0; k + 1 < r.pts.length; k++) { const q = r.pts[k], d = Math.hypot(q[0], q[1]) - (r.foot ? 0 : 15); if (d < best && !blocked(q[0], q[1])) { best = d; sp = q; const n = r.pts[k + 1]; sy = Math.atan2(-(n[0] - q[0]), -(n[1] - q[1])); } } place.start = sp; place.startYaw = sy;
     eng.controls.target = [0, hAt(0, 0) + 2, 0]; eng.controls.t.distance = 260; eng.controls.t.pitch = .62;
-    poiList(); setTime(timeMode);
+    poiList(); setTime(timeMode); if (wx === 'live') liveWeather();
     console.log('만듦', ((performance.now() - t0) / 1000).toFixed(1) + 's', { blds: blds.length, roads: roads.length, pois: list.length, trees: nt, lamps: lamps.length, level });
     info.textContent = `${eng.backend === 'webgpu' ? '' : '가벼운 모드 · '}건물 ${blds.length} · 길 ${roads.length} · 가게 ${list.length} · 나무 ${nt}`;
   }
 
   // ---------- 시간·날씨 ----------
-  let timeMode = 'now', wx = 'clear';
+  let timeMode = 'now', wx = 'live', LW = null;
   function setTime(m) { timeMode = m; const sun = m === 'now' && place ? sunAt(place.lat, place.lon, Date.now()) : m === 'day' ? { elevation: .9, azimuth: 2.2 } : m === 'dusk' ? { elevation: .03, azimuth: 2.9 } : { elevation: -.35, azimuth: 2.4 };
     S.sun.elevation = sun.elevation; S.sun.azimuth = sun.azimuth; const night = Math.max(0, Math.min(1, (.12 - sun.elevation) / .2));
     for (const ms of [M.res, M.apt, M.glass, M.shop]) for (const m of ms) { m.emissiveStrength = night * (ms === M.shop ? 4 : ms === M.glass ? .9 : 1.6); m.changed(); }
     M.lamp.emissiveStrength = night * 30; M.lamp.changed();
     if (place) { for (const n of place.lampNodes) n.light.intensity = night * 260; const lm = place.labels.children[0]?.mesh.primitives[0].material; if (lm) { lm.emissiveStrength = .6 + night * 1.2; lm.changed(); } }
     document.querySelectorAll('[data-t]').forEach(b => b.classList.toggle('on', b.dataset.t === m)); }
-  function setWx(w) { wx = w; S.weather.rain = w === 'rain' ? .7 : 0; S.weather.snow = w === 'snow' ? .7 : 0; S.clouds.coverage = w === 'clear' ? .35 : .85; document.querySelectorAll('[data-w]').forEach(b => b.classList.toggle('on', b.dataset.w === w)); }
+  function setWx(w) { wx = w; document.querySelectorAll('[data-w]').forEach(b => b.classList.toggle('on', b.dataset.w === w));
+    if (w === 'live') { liveWeather(); return; } $('wx').textContent = '';
+    S.weather.rain = w === 'rain' ? .7 : 0; S.weather.snow = w === 'snow' ? .7 : 0; S.clouds.coverage = w === 'clear' ? .35 : .85; S.fog.density = w === 'clear' ? .0006 : .0018; if (S.water) Object.assign(S.water, { sea: place?.isSea ? .3 : .05 }); }
+  // ---------- 실시간 날씨 (Open-Meteo, 무료·키 없음) ----------
+  const WXT = c => c === 0 ? '맑음' : c <= 2 ? '구름 조금' : c === 3 ? '흐림' : c <= 48 ? '안개' : c <= 57 ? '이슬비' : c <= 67 ? '비' : c <= 77 ? '눈' : c <= 82 ? '소나기' : c <= 86 ? '눈보라' : '뇌우';
+  const DIR = d => ['북', '북동', '동', '남동', '남', '남서', '서', '북서'][Math.round(((d % 360) + 360) % 360 / 45) % 8];
+  const toward = (deg, k = 1) => [-Math.sin(deg * Math.PI / 180) * k, Math.cos(deg * Math.PI / 180) * k]; // '어디서 부는지' 각도 → 가는 쪽 [동, 남]
+  const hm = t => t ? t.slice(11, 16) : '';
+  async function liveWeather() { if (!place) return; const { lat, lon } = place, la = lat.toFixed(2), lo = lon.toFixed(2); $('wx').textContent = '날씨 받는 중…';
+    try {
+      const w = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${la}&longitude=${lo}&current=temperature_2m,precipitation,rain,showers,snowfall,weather_code,cloud_cover,visibility,wind_speed_10m,wind_direction_10m,wind_gusts_10m&daily=sunrise,sunset&forecast_days=1&timezone=auto&wind_speed_unit=ms`)).json();
+      let m = null; try { m = await (await fetch(`https://marine-api.open-meteo.com/v1/marine?latitude=${la}&longitude=${lo}&current=wave_height,wave_direction,wave_period,swell_wave_height,swell_wave_direction,swell_wave_period,sea_surface_temperature,sea_level_height_msl&hourly=sea_level_height_msl&forecast_days=2&timezone=auto`)).json(); } catch { }
+      LW = { w, m, at: Date.now() }; applyLive();
+    } catch (e) { console.warn('날씨 실패', e); $('wx').textContent = '날씨를 못 받았어요'; } }
+  function applyLive() { if (!LW || wx !== 'live') return; const c = LW.w.current, code = c.weather_code;
+    const rainy = (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95, snowy = (code >= 71 && code <= 77) || code === 85 || code === 86;
+    const mm = (c.rain || 0) + (c.showers || 0) + (c.precipitation || 0) * .5;
+    S.weather.rain = rainy ? Math.min(1, .3 + mm / 5) : 0; S.weather.snow = snowy ? Math.min(1, .35 + (c.snowfall || 0) / 1.5) : 0; S.weather.wet = rainy || snowy ? .6 : 0;
+    S.clouds.coverage = Math.min(.95, (c.cloud_cover ?? 30) / 100 * .9 + .05); S.clouds.wind = toward(c.wind_direction_10m, (c.wind_speed_10m || 2) * 2.5);
+    const vis = c.visibility ?? 20000; S.fog.density = Math.min(.03, Math.max(.0003, 2.2 / vis));
+    let sea = ''; const mc = LW.m?.current;
+    if (S.water) { const W = S.water;
+      if (place.isSea && mc && mc.wave_height != null) { const T = Math.max(2, mc.wave_period || 5), L = 1.56 * T * T, sv = Math.min(1, Math.max(0, (L - 8) / 70)), amp = (8 + 70 * sv) * (.012 + .028 * sv);
+        Object.assign(W, { sea: sv, steep: Math.min(2, Math.max(.08, (mc.wave_height / 2) / amp)), wind: toward(mc.wave_direction ?? c.wind_direction_10m), foam: Math.min(1, .15 + mc.wave_height * .3), ripple: Math.min(1.5, .4 + (c.wind_speed_10m || 0) / 10) });
+        const tide = mc.sea_level_height_msl; if (tide != null && place.baseLevel != null) W.level = place.baseLevel + .05 + Math.max(-.6, Math.min(.25, tide * .25));
+        sea = ` · 파고 ${mc.wave_height.toFixed(1)}m ${Math.round(T)}초 ${DIR(mc.wave_direction ?? 0)}쪽에서` + (mc.swell_wave_height != null ? ` · 너울 ${mc.swell_wave_height.toFixed(1)}m` : '') + (mc.sea_surface_temperature != null ? ` · 수온 ${mc.sea_surface_temperature.toFixed(1)}°` : '');
+        // 물때: 다음 만조·간조 (시간별 해수면에서 꼭짓점 찾기)
+        const H = LW.m.hourly; if (H?.sea_level_height_msl) { const now = Date.now(), ev = []; for (let i = 1; i + 1 < H.time.length; i++) { const a = H.sea_level_height_msl[i - 1], b = H.sea_level_height_msl[i], d = H.sea_level_height_msl[i + 1]; if (a == null || b == null || d == null) continue;
+            const t = new Date(H.time[i] + (LW.m.utc_offset_seconds != null ? '' : '')).getTime(); if (b > a && b >= d) ev.push(['만조', H.time[i]]); else if (b < a && b <= d) ev.push(['간조', H.time[i]]); void t; }
+          const cur = LW.m.current.time || ''; const next = ev.filter(e => e[1] > cur).slice(0, 2); if (next.length) sea += ' · ' + next.map(e => `${e[0]} ${hm(e[1])}`).join(' / '); } }
+      else Object.assign(W, { sea: .03, steep: .4, ripple: Math.min(1.2, .3 + (c.wind_speed_10m || 0) / 8), wind: toward(c.wind_direction_10m) }); }
+    const d = LW.w.daily; $('wx').textContent = `${WXT(code)} ${Math.round(c.temperature_2m)}° · 구름 ${c.cloud_cover}% · 바람 ${DIR(c.wind_direction_10m)} ${c.wind_speed_10m?.toFixed(1)}m/s · 시정 ${vis >= 10000 ? '10km+' : (vis / 1000).toFixed(1) + 'km'}` + (d ? ` · 해 ${hm(d.sunrise?.[0])}~${hm(d.sunset?.[0])}` : '') + sea; }
+  setInterval(() => { if (wx === 'live') liveWeather(); }, 600000);
   setInterval(() => { if (timeMode === 'now') setTime('now'); }, 60000);
 
   // ---------- 가게 목록 ----------
@@ -2482,8 +3009,8 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
   // ---------- 걷기 ----------
   function startWalk(pos, yaw) { const y = place.groundAt(pos[0], pos[1], 1e4); const w = eng.walk(true, { position: [pos[0], y, pos[1]], yaw: yaw ?? 0, speed: 1.6, run: 5 });
     w.pos = [pos[0], y, pos[1]]; if (yaw != null) w.yaw = yaw; w.pitch = .05; w.filter = () => false; w.ground = (x, z, fromY) => place.blocked(x, z) ? null : place.groundAt(x, z, fromY);
-    $('walk').classList.add('on'); }
-  function stopWalk() { eng.walk(false); $('walk').classList.remove('on'); }
+    if (!PHONE && eng.backend === 'webgpu') S.gi = { intensity: 1, bounce: .8 }; $('walk').classList.add('on'); }
+  function stopWalk() { S.gi = false; eng.walk(false); $('walk').classList.remove('on'); }
 
   // 이름판은 카메라 쪽을 보고, 가까운 것만 보인다
   let lt = 0; eng.onUpdate(dt => { if (!place) return; lt += dt; const c = eng.camera.position, far = eng.mode === 'walk' ? 160 : 420;
@@ -2491,7 +3018,7 @@ return { v3, m4, quat, clamp, mix, FRAME, ATMO, CLOUD, NOISE, FULLSCREEN, ENV, M
       n.turn(Math.atan2(dx, dz)); const s = eng.mode === 'walk' ? Math.max(1, d / 25) : Math.max(1, d / 45); n.size(s); } });
 
   // ---------- 버튼 ----------
-  bar.innerHTML = `<button data-t="now">지금</button><button data-t="day">낮</button><button data-t="dusk">노을</button><button data-t="night">밤</button><span style="opacity:.4">|</span><button data-w="clear" class="on">맑음</button><button data-w="rain">비</button><button data-w="snow">눈</button><span style="opacity:.4">|</span><button id="walk">걷기</button><button id="list">가게</button><button id="where">위치</button>`;
+  bar.innerHTML = `<button data-t="now">지금</button><button data-t="day">낮</button><button data-t="dusk">노을</button><button data-t="night">밤</button><span style="opacity:.4">|</span><button data-w="live" class="on">실시간</button><button data-w="clear">맑음</button><button data-w="rain">비</button><button data-w="snow">눈</button><span style="opacity:.4">|</span><button id="walk">걷기</button><button id="list">가게</button><button id="where">위치</button>`;
   bar.querySelectorAll('[data-t]').forEach(b => b.onclick = () => setTime(b.dataset.t)); bar.querySelectorAll('[data-w]').forEach(b => b.onclick = () => setWx(b.dataset.w));
   $('walk').onclick = () => eng.mode === 'walk' ? stopWalk() : startWalk(place.start, place.startYaw); $('list').onclick = () => $('poi').classList.toggle('on'); $('where').onclick = () => { stopWalk(); $('start').style.display = ''; };
   bar.style.display = 'none';
