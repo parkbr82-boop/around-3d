@@ -801,7 +801,7 @@ struct O { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) a:
 
 // TAA: 지난 프레임 그림을 지금 자리로 옮겨 와 섞는다(주변 색 범위로 잘라 잔상을 막는다)
 const TAA = FULLSCREEN + /* wgsl */`
-struct TU { ivp: mat4x4f, pvp: mat4x4f, p: vec4f }; // p: 지금 섞는 비율, 움직임에 따른 비율, 선명하게
+struct TU { ivp: mat4x4f, pvp: mat4x4f, p: vec4f, cvp: mat4x4f }; // pvp·cvp 는 흔들기 뺀 행렬 // p: 지금 섞는 비율, 움직임에 따른 비율, 선명하게
 @group(0) @binding(0) var tCur: texture_2d<f32>;
 @group(0) @binding(1) var tHist: texture_2d<f32>;
 @group(0) @binding(2) var tD: texture_depth_2d;
@@ -828,7 +828,7 @@ fn histCR(uv: vec2f, sz: vec2f) -> vec3f {
   // 가장 가까운 이웃 깊이로 지난 자리 찾기
   let uvd = (vec2f(dpx) + .5) / sz; let wpos = T.ivp * vec4f(uvd.x * 2. - 1., 1. - uvd.y * 2., dmax, 1.); let pc = T.pvp * wpos;
   if (pc.w <= 1e-6 && wpos.w > 1e-6) { return vec4f(cur, 1.); }
-  let mot = vec2f(pc.x / pc.w * .5 + .5, .5 - pc.y / pc.w * .5) - uvd; let puv = q.uv + mot;
+  let cc = T.cvp * wpos; let mot = vec2f(pc.x / pc.w * .5 + .5, .5 - pc.y / pc.w * .5) - vec2f(cc.x / cc.w * .5 + .5, .5 - cc.y / cc.w * .5); let puv = q.uv + mot;
   if (any(puv < vec2f(0.)) || any(puv > vec2f(1.))) { return vec4f(cur, 1.); }
   let h = ycc(tm(histCR(puv, sz))); let hc = clamp(h, mn, mx);
   let speed = length(mot * sz); let a = mix(T.p.x, T.p.y, clamp(speed / 8., 0., 1.));
@@ -1138,7 +1138,7 @@ class Renderer {
     const postMod = d.createShaderModule({ code: POST }), postLayout = d.createPipelineLayout({ bindGroupLayouts: [this.bglPost] });
     const pp = (fs, format, blend) => d.createRenderPipeline({ layout: postLayout, vertex: { module: postMod, entryPoint: 'vsQuad' }, fragment: { module: postMod, entryPoint: fs, targets: [{ format, blend }] } });
     { const m = d.createShaderModule({ code: TAA }); this.taaPipe = d.createRenderPipeline({ layout: 'auto', vertex: { module: m, entryPoint: 'vsQuad' }, fragment: { module: m, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] } });
-      this.taaU = d.createBuffer({ size: 144, usage: U.UNIFORM | U.COPY_DST }); }
+      this.taaU = d.createBuffer({ size: 208, usage: U.UNIFORM | U.COPY_DST }); }
     { const m = d.createShaderModule({ code: CINE }); this.cinePipe = d.createRenderPipeline({ layout: 'auto', vertex: { module: m, entryPoint: 'vsQuad' }, fragment: { module: m, entryPoint: 'fs', targets: [{ format: 'rgba16float' }] } });
       this.cineU = [0, 1].map(() => d.createBuffer({ size: 160, usage: U.UNIFORM | U.COPY_DST })); }
     this.postPipes = { down: pp('fsDown', 'rgba16float'), up: pp('fsUp', 'rgba16float', { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } }), final: pp('fsFinal', this.format) };
@@ -1332,10 +1332,10 @@ class Renderer {
 
     // 카메라
     // TAA: 프레임마다 화면을 반 칸 안쪽으로 흔든다(할턴 수열 8개)
-    const taaOn = this.ao && scene.ao !== false && scene.taa !== false, lastVP = this.prevVP;
+    const taaOn = this.ao && scene.ao !== false && scene.taa !== false, lastVP = this.prevVP, lastVP0 = this.prevVP0;
     const hal = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }, ji = (this.frame % 8) + 1;
     const jit = taaOn ? [(hal(ji, 2) - .5) * 2 / w, (hal(ji, 3) - .5) * 2 / h] : [0, 0];
-    const aspect = w / h, view = m4.lookAt(camera.position, camera.target), proj = m4.persp(camera.fov, aspect, camera.near); proj[8] += jit[0]; proj[9] += jit[1]; const vp = m4.mul(proj, view), ivp = m4.inv(vp);
+    const aspect = w / h, view = m4.lookAt(camera.position, camera.target), proj = m4.persp(camera.fov, aspect, camera.near); const vp0 = m4.mul(proj, view); proj[8] += jit[0]; proj[9] += jit[1]; const vp = m4.mul(proj, view), ivp = m4.inv(vp);
     const eye = camera.position, fwd = v3.norm(v3.sub(camera.target, eye)), right = v3.norm(v3.cross(fwd, [0, 1, 0])), up = v3.cross(right, fwd);
     // 날씨: 비가 오면 구름이 덮이고 해가 약해지며 안개가 짙어진다. 해가 지면 달빛과 별
     const Wt = scene.weather, rain = Wt.rain || 0, snow = Wt.snow || 0, storm = Math.max(rain, snow * .8), sunD = scene.sunDir(), night = Math.min(1, Math.max(0, (-.02 - sunD[1]) / .1));
@@ -1480,7 +1480,7 @@ class Renderer {
     { const cu = new Float32Array(20); cu.set(this.prevVP || vp); cu[16] = this.frame; cu[17] = this.prevVP ? 1 : 0; if (this.hdrOn) { cu[18] = scene.sky.hdriIntensity ?? 1; cu[19] = scene.sky.hdriRotation ?? 0; } d.queue.writeBuffer(this.cloudU, 0, cu);
       const p = enc.beginRenderPass({ colorAttachments: [{ view: this.cloudTex[1 - ck].createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
       if (!this.hdrOn) { p.setPipeline(this.cloudPipe); p.setBindGroup(0, this.frameBGnoAO); p.setBindGroup(1, this.cloudBG[ck]); p.draw(3); } p.end(); }
-    this.prevVP = vp;
+    this.prevVP = vp; this.prevVP0 = vp0;
     // 물 거울 화면: 수면 아래를 잘라 내고 위아래를 뒤집어 그린다(반 크기)
     if (scene.water) { const p = enc.beginRenderPass({ colorAttachments: [{ view: this.reflTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
         depthStencilAttachment: { view: this.reflDepth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } });
@@ -1511,7 +1511,7 @@ class Renderer {
       p = enc.beginRenderPass({ colorAttachments: [{ view: this.hdrTex.createView(), loadOp: 'load', storeOp: 'store' }] }); p.setPipeline(this.volAdd); p.setBindGroup(0, this.volBG); p.draw(3); p.end(); }
     // TAA
     if (taaOn && useAO) { const k = this.taaK; this.taaK = 1 - k;
-      if (this.taaOK && lastVP) { const u = new Float32Array(36); u.set(ivp, 0); u.set(lastVP, 16); u.set([scene.taaBlend ?? .1, .3, 0, 0], 32); d.queue.writeBuffer(this.taaU, 0, u);
+      if (this.taaOK && lastVP0) { const u = new Float32Array(52); u.set(ivp, 0); u.set(lastVP0, 16); u.set([scene.taaBlend ?? .1, .3, 0, 0], 32); u.set(vp0, 36); d.queue.writeBuffer(this.taaU, 0, u);
         const p = enc.beginRenderPass({ colorAttachments: [{ view: this.taaTex[k].createView(), loadOp: 'clear', storeOp: 'store' }] }); p.setPipeline(this.taaPipe); p.setBindGroup(0, this.taaBG[k]); p.draw(3); p.end();
         enc.copyTextureToTexture({ texture: this.taaTex[k] }, { texture: this.hdrTex }, [w, h]); }
       else enc.copyTextureToTexture({ texture: this.hdrTex }, { texture: this.taaTex[k] }, [w, h]);
