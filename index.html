@@ -2782,6 +2782,23 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
           for (let k = 0; k < n; k++) { x += (g[i] >>> 1) ^ -(g[i] & 1); y += (g[i + 1] >>> 1) ^ -(g[i + 1] & 1); i += 2; if (id === 1) { cur = [[x, y]]; rings.push(cur); } else cur.push([x, y]); } }
         return { type: ft.type, t, rings }; }) }; }
     return layers; }
+  const VW_KEY = 'B062862B-4352-468F-B375-52BF523F97D9'; // 브이월드 개발키(등록 주소 parkbr82-boop.github.io 에서만 동작)
+  const inKorea = (lat, lon) => lat > 33 && lat < 38.7 && lon > 124.5 && lon < 131.9;
+  function jsonp(url, ms = 15000) { return new Promise((res, rej) => { const cb = '__vw' + Math.random().toString(36).slice(2), s = document.createElement('script');
+    const done = () => { delete globalThis[cb]; s.remove(); clearTimeout(t); }, t = setTimeout(() => { done(); rej(new Error('브이월드 시간 초과')); }, ms);
+    globalThis[cb] = d => { done(); res(d); }; s.onerror = () => { done(); rej(new Error('브이월드 접속 실패')); }; s.src = url + '&callback=' + cb; document.head.appendChild(s); }); }
+  async function vworldBuildings(lat, lon) {
+    const kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110540, dx = R / kx, dy = R / ky;
+    const box = `BOX(${(lon - dx).toFixed(6)},${(lat - dy).toFixed(6)},${(lon + dx).toFixed(6)},${(lat + dy).toFixed(6)})`;
+    const url = pg => `https://api.vworld.kr/req/data?service=data&version=2.0&request=GetFeature&key=${VW_KEY}&domain=${encodeURIComponent(location.origin)}&format=json&size=1000&page=${pg}&data=LT_C_SPBD&geomFilter=${box}&crs=EPSG:4326&geometry=true&attribute=true`;
+    const get = async pg => { const j = await jsonp(url(pg)); const r = j.response; if (r.status === 'NOT_FOUND') return { feats: [], pages: 0 }; if (r.status !== 'OK') throw new Error('브이월드 ' + (r.error?.text || r.status)); return { feats: r.result.featureCollection.features, pages: +r.page.total }; };
+    const first = await get(1), rest = await Promise.all(Array.from({ length: Math.min(first.pages, 8) - 1 }, (_, i) => get(i + 2))), E = [];
+    for (const f of first.feats.concat(...rest.map(r => r.feats))) { const pr = f.properties || {}, lv = +pr.gro_flo_co || 0, nm = (pr.buld_nm || '').trim(), tags = { building: /아파트/.test(nm) ? 'apartments' : 'yes', src: 'vworld' };
+      if (lv > 0) tags['building:levels'] = String(lv); if (nm) tags.bname = nm;
+      const polys = f.geometry?.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry?.coordinates || [];
+      for (const rings of polys) { const g = rings.map(r => r.map(q => ({ lat: q[1], lon: q[0] }))); if (!g[0] || g[0].length < 4) continue;
+        E.push(g.length > 1 ? { type: 'relation', tags, members: [{ role: 'outer', geometry: g[0] }, ...g.slice(1).map(x => ({ role: 'inner', geometry: x }))] } : { type: 'way', tags, geometry: g[0] }); } }
+    return E; }
   async function vectorTiles(lat, lon) {
     const tj = await (await fetch('https://tiles.openfreemap.org/planet', { signal: AbortSignal.timeout(15000) })).json(), url = tj.tiles[0], z = 14, n = 2 ** z;
     const kx = 111320 * Math.cos(lat * Math.PI / 180), ky = 110540, tx = lo => (lo + 180) / 360 * n, ty = la => (1 - Math.log(Math.tan(la * Math.PI / 180) + 1 / Math.cos(la * Math.PI / 180)) / Math.PI) / 2 * n;
@@ -3005,7 +3022,7 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
     eng.controls.target = [0, hAt(0, 0) + 2, 0]; eng.controls.t.distance = 260; eng.controls.t.pitch = .62;
     poiList(); setTime(timeMode); if (wx === 'live') setTimeout(liveWeather, 800);
     console.log('만듦', ((performance.now() - t0) / 1000).toFixed(1) + 's', { blds: blds.length, roads: roads.length, pois: list.length, trees: nt, lamps: lamps.length, level });
-    info.textContent = `${eng.backend === 'webgpu' ? '' : '가벼운 모드 · '}건물 ${blds.length} · 길 ${roads.length} · 가게 ${list.length} · 나무 ${nt}`;
+    info.textContent = `${eng.backend === 'webgpu' ? '' : '가벼운 모드 · '}${place0.src.startsWith("브이월드") ? "브이월드 " : ""}건물 ${blds.length} · 길 ${roads.length} · 가게 ${list.length} · 나무 ${nt}`;
   }
 
   // ---------- 시간·날씨 ----------
@@ -3077,9 +3094,12 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   bar.style.display = 'none';
 
   function say(t) { msg.textContent = t; msg.classList.remove('off'); }
+  const place0 = { src: '' };
   async function open(lat, lon, osm) { $('start').style.display = 'none'; err('');
     try { if (!osm) { say('주변 지도 자료를 받는 중…'); const rl = +(Math.round(lat / .001) * .001).toFixed(3), ro = +(Math.round(lon / .001) * .001).toFixed(3);
-        try { osm = await vectorTiles(lat, lon); if (osm.elements.length < 5) throw new Error('타일 자료 없음'); } catch (e) { console.warn('벡터 타일 실패, Overpass 로', e); osm = await overpass(rl, ro); } }
+        const vw = inKorea(lat, lon) ? vworldBuildings(lat, lon).catch(e => (console.warn('브이월드 건물 실패, OSM 건물 사용', e), null)) : Promise.resolve(null);
+        try { osm = await vectorTiles(lat, lon); if (osm.elements.length < 5) throw new Error('타일 자료 없음'); } catch (e) { console.warn('벡터 타일 실패, Overpass 로', e); osm = await overpass(rl, ro); }
+        const vb = await vw; if (vb && vb.length > 10) { osm = { elements: osm.elements.filter(e => !(e.tags?.building && e.tags.building !== 'no')).concat(vb) }; place0.src = '브이월드 건물 ' + vb.length; } else place0.src = 'OSM 건물'; console.log('건물 출처', place0.src); }
       await build(lat, lon, osm); msg.classList.add('off'); bar.style.display = ''; }
     catch (e) { console.error(e); msg.classList.add('off'); $('start').style.display = ''; err(e.message || String(e)); } }
   const BAKED = globalThis.BAKED_PLACE || null;
