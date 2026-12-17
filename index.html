@@ -3479,21 +3479,21 @@ return { v3, m4, quat, clamp, mix, Node, Scene, Texture, Material, heightMap, Ge
   const cv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
   const tex = (c, srgb = true) => new Texture(c, { srgb });
 
-  // 벽 그림: 4×4 칸(칸 = 창 하나 + 둘레 벽, 가로 3.2m × 세로 층 높이). 색·거칠기·발광(밤 창 불빛) 세 장
-  const FW = 3.2, FH = 3.3, NM = 4, TS = 512, MS = TS / NM;
-  function facade(kind) {
+  // 벽 그림: 4×4 칸(칸 = 창 하나 + 둘레 벽, 가로 FW × 세로 층 높이). plain = 창 없는 벽(아파트 옆면 등). 색·거칠기·발광(밤 창 불빛) 세 장
+  const FW = { res: 5, apt: 6.4, glass: 4.8 }, FH = 3.3, NM = 4, TS = 512, MS = TS / NM;
+  function facade(kind, plain) {
     const base = cv(TS, TS), mr = cv(TS, TS), em = cv(TS, TS), b = base.getContext('2d'), m = mr.getContext('2d'), e = em.getContext('2d');
     b.drawImage(plasT.source, 0, 0, TS, TS); b.fillStyle = kind === 'glass' ? 'rgba(70,80,90,.85)' : kind === 'apt' ? 'rgba(245,245,242,.85)' : 'rgba(236,232,226,.68)'; b.fillRect(0, 0, TS, TS);
     m.fillStyle = 'rgb(0,230,0)'; m.fillRect(0, 0, TS, TS); e.fillStyle = '#000'; e.fillRect(0, 0, TS, TS);
-    for (let j = 0; j < NM; j++) for (let i = 0; i < NM; i++) {
+    if (!plain) for (let j = 0; j < NM; j++) for (let i = 0; i < NM; i++) {
       const x = i * MS, y = j * MS; let wx, wy, ww, wh;
       if (kind === 'glass') { wx = x + 3; wy = y + 6; ww = MS - 6; wh = MS - 14; }
-      else if (kind === 'apt') { wx = x + MS * .1; wy = y + MS * .18; ww = MS * .8; wh = MS * .52; }
-      else { wx = x + MS * .28; wy = y + MS * .2; ww = MS * .44; wh = MS * .5; }
+      else if (kind === 'apt') { wx = x + MS * .24; wy = y + MS * .2; ww = MS * .52; wh = MS * .5; }
+      else { wx = x + MS * .32; wy = y + MS * .22; ww = MS * .36; wh = MS * .46; }
       b.fillStyle = kind === 'glass' ? '#4d5864' : '#8a8a86'; b.fillRect(wx - 3, wy - 3, ww + 6, wh + 6); // 틀
       const g = b.createLinearGradient(0, wy, 0, wy + wh); g.addColorStop(0, '#5b6f84'); g.addColorStop(1, '#1d2731'); b.fillStyle = g; b.fillRect(wx, wy, ww, wh);
       b.fillStyle = 'rgba(30,35,40,.9)'; b.fillRect(wx + ww / 2 - 1, wy, 2, wh); // 창살
-      if (kind === 'apt') { b.fillStyle = 'rgba(235,235,230,.95)'; b.fillRect(x, y + MS * .7, MS, MS * .12); } // 발코니 난간
+      if (kind === 'apt') { b.fillStyle = 'rgba(235,235,230,.95)'; b.fillRect(wx - 3, y + MS * .7, ww + 6, MS * .1); } // 발코니 난간
       else if (kind !== 'glass') { b.fillStyle = 'rgba(0,0,0,.25)'; b.fillRect(wx - 4, wy + wh + 3, ww + 8, 4); } // 창턱 그늘
       m.fillStyle = 'rgb(0,25,0)'; m.fillRect(wx, wy, ww, wh);
       if (rnd() < (kind === 'glass' ? .22 : .38)) { const warm = rnd() < .75; e.fillStyle = warm ? `rgb(255,${180 + rnd() * 40 | 0},${110 + rnd() * 40 | 0})` : 'rgb(200,225,255)'; e.globalAlpha = .45 + rnd() * .55; e.fillRect(wx, wy, ww, wh); e.globalAlpha = 1;
@@ -3514,8 +3514,8 @@ return { v3, m4, quat, clamp, mix, Node, Scene, Texture, Material, heightMap, Ge
       b.fillStyle = '#1b1f23'; b.fillRect(x + W / 4 - 2, 95, 4, H - 100); }
     return { base: tex(base), mr: tex(mr, false), em: tex(em) };
   }
-  const FAC = { res: facade('res'), apt: facade('apt'), glass: facade('glass'), shop: shopTex() };
-  const facMat = (f, col, rough = 1, metal = 0) => new Material({ baseColor: col, roughness: rough, metallic: metal, uvScale: [1, 1], emissive: [1, 1, 1], emissiveStrength: 0, maps: { base: f.base, mr: f.mr, emissive: f.em, normal: plasN } });
+  const FAC = { res: facade('res'), apt: facade('apt'), glass: facade('glass'), shop: shopTex(), resP: facade('res', true), aptP: facade('apt', true) };
+  const facMat = (f, col, rough = 1, metal = 0) => new Material({ baseColor: col, roughness: rough, metallic: metal, uvScale: [1, 1], emissive: [1, 1, 1], emissiveStrength: 0, normalScale: f === FAC.shop ? 1 : .5, maps: { base: f.base, mr: f.mr, emissive: f.em, normal: plasN } });
   const M = {
     res: [[.95, .9, .82, 1], [.85, .78, .7, 1], [.75, .62, .52, 1], [.92, .92, .9, 1], [.62, .58, .55, 1]].map(c => facMat(FAC.res, c)),
     apt: [[1, 1, .98, 1], [.93, .9, .85, 1]].map(c => facMat(FAC.apt, c)),
@@ -3542,6 +3542,7 @@ return { v3, m4, quat, clamp, mix, Node, Scene, Texture, Material, heightMap, Ge
     lamp: new Material({ baseColor: [1, 1, 1, 1], emissive: [1, .85, .62], emissiveStrength: 0 }),
     me: new Material({ baseColor: [1, .25, .2, 1], emissive: [1, .2, .1], emissiveStrength: 2, roughness: .4, doubleSided: true }),
   };
+  const PLAIN = new Map(['res', 'apt'].flatMap(k => M[k].map(m => [m, facMat(FAC[k + 'P'], m.baseColor)]))); // 창 있는 벽 → 같은 색 창 없는 벽
 
   // ---------- 모양 모으기 (덩어리 × 재질) ----------
   const G = new Map(); // key → {m, P,N,U,I, cx, cz, coll}
@@ -3826,11 +3827,14 @@ return { v3, m4, quat, clamp, mix, Node, Scene, Texture, Material, heightMap, Ge
       const kind = t.building === 'apartments' || (lv >= 10 && ar < 2500 && /residential|yes/.test(t.building)) ? 'apt' : /office|commercial|hotel|hospital/.test(t.building) && lv >= 5 || lv >= 15 ? 'glass' : 'res';
       const wm = pick(M[kind]), shopH = hasShop && lv >= 1 && mh === 0 ? Math.min(4, hgt) : 0;
       if (mh === 0) bInfo.push({ p, base, shopH, top, lv, x0: Math.min(...p.map(q => q[0])), x1: Math.max(...p.map(q => q[0])), z0: Math.min(...p.map(q => q[1])), z1: Math.max(...p.map(q => q[1])), used: {} });
-      let u = 0;
+      let u = 0; const fw = FW[kind], ed = p.map((a, k) => { const c = p[(k + 1) % p.length], l = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1; return [(c[0] - a[0]) / l, (c[1] - a[1]) / l, l]; }), maxL = Math.max(...ed.map(e => e[2]));
+      const corner = k => { const a = ed[(k + p.length - 1) % p.length], b = ed[k % p.length]; return a[0] * b[0] + a[1] * b[1] < .7; }; // 45° 넘게 꺾이는 모서리
       for (let k = 0; k < p.length; k++) { const a = p[k], c = p[(k + 1) % p.length], L = Math.hypot(c[0] - a[0], c[1] - a[1]); if (L < .05) continue;
-        const g = gb(wm, cx, cz, true), A = [a[0], 0, a[1]], C = [c[0], 0, c[1]], at = (q, y) => [q[0], y, q[2]];
+        // 창 칸은 벽마다 딱 떨어지게(모서리에서 창이 잘리지 않음). 좁은 벽과 아파트 옆면은 창 없는 벽
+        const blank = PLAIN.has(wm) && (L < fw * .6 || (kind === 'apt' && L < 18 && L < maxL * .55 && corner(k) && corner(k + 1))), nw = blank ? L / fw : Math.max(1, Math.round(L / fw));
+        const g = gb(blank ? PLAIN.get(wm) : wm, cx, cz, true), A = [a[0], 0, a[1]], C = [c[0], 0, c[1]], at = (q, y) => [q[0], y, q[2]];
         const yb = shopH ? base + shopH : y0, vb = (top - yb) / (FH * NM); // 위층: 위 끝을 칸 경계에 맞춘다
-        quad(g, at(C, yb), at(A, yb), at(A, top), at(C, top), [(u + L) / (FW * NM), vb], [u / (FW * NM), vb], [u / (FW * NM), 0], [(u + L) / (FW * NM), 0]);
+        quad(g, at(C, yb), at(A, yb), at(A, top), at(C, top), [nw / NM, vb], [0, vb], [0, 0], [nw / NM, 0]);
         if (shopH) { const gs = gb(M.shop[0], cx, cz, true), sb = Math.max(y0, base - .3), v1 = (base + shopH - sb) / shopH; quad(gs, at(C, sb), at(A, sb), at(A, base + shopH), at(C, base + shopH), [(u + L) / 6, v1], [u / 6, v1], [u / 6, 0], [(u + L) / 6, 0]);
           if (sb > y0 + .01) quad(gb(M.bridge, cx, cz, true), at(C, y0), at(A, y0), at(A, sb), at(C, sb), [u + L, sb - y0], [u, sb - y0], [u, 0], [u + L, 0]); }
         u += L; }
@@ -3842,8 +3846,17 @@ return { v3, m4, quat, clamp, mix, Node, Scene, Texture, Material, heightMap, Ge
     const free = (x, z, r = 2) => { for (const [a, c] of [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]]) { const i = Math.floor(x + a + R2), j = Math.floor(z + c + R2); if (i < 0 || j < 0 || i >= 2 * R2 || j >= 2 * R2 || bg.a[j * 2 * R2 + i]) return false; } return true; };
     for (let j = 0; j < cls.n; j++) for (let i = 0; i < cls.n; i++) { const c = cls.a[j * cls.n + i], x = GO + (i + rnd()) * CELL, z = GO + (j + rnd()) * CELL; if (Math.hypot(x, z) > R + 60) continue;
       if ((c === 2 && rnd() < .5) || (c === 1 && rnd() < .035) || (c === 5 && rnd() < .01)) trees.push([x, z, c === 2 ? 1.2 : 1]); }
-    for (const r of roads) if (r.pts && !r.foot && !r.bridge && r.w >= 7) { let acc = 0; for (let k = 1; k < r.pts.length; k++) { const a = r.pts[k - 1], b = r.pts[k], L = Math.hypot(b[0] - a[0], b[1] - a[1]); acc += L; if (acc < 11) continue; acc = 0;
-      const nx = -(b[1] - a[1]) / L, nz = (b[0] - a[0]) / L; for (const sg of [-1, 1]) trees.push([b[0] + nx * sg * (r.w / 2 + 1.6), b[1] + nz * sg * (r.w / 2 + 1.6), .85, 1]); } }
+    // 가로수: 길 양쪽 따로 28~44m 마다. 건물 바로 앞·다른 길 위·교차로 둘레는 비우고, 서로 18m 넘게, 가까운 것부터 최대 개수까지
+    { const cars = roads.filter(r => r.pts && !r.foot), st = [];
+      const G = 24, near = new Map(), key = (i, j) => i * 4096 + j; // 길 점을 24m 칸에 나눠 담아 둘레만 본다 (폭 34m 까지의 길)
+      for (const q of cars) q.pts.forEach((c, k) => { const a = q.pts[Math.max(0, k - 1)], b = q.pts[Math.min(q.pts.length - 1, k + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, id = key(Math.floor(c[0] / G), Math.floor(c[1] / G));
+        near.has(id) || near.set(id, []); near.get(id).push([c[0], c[1], q.w / 2, (b[0] - a[0]) / l, (b[1] - a[1]) / l]); });
+      const clear = (x, z, dx, dz) => { const ci = Math.floor(x / G), cj = Math.floor(z / G); for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) for (const c of near.get(key(i, j)) || []) {
+        const d = Math.hypot(c[0] - x, c[1] - z); if (d < c[2] + 1.2 || (d < c[2] + 7 && Math.abs(c[3] * dx + c[4] * dz) < .8)) return false; } return true; }; // 나란한 길(자기 길 포함)은 괜찮음
+      for (const r of cars) if (!r.bridge && r.w >= 7) for (const sg of [-1, 1]) { let next = rnd() * 36; for (let k = 1; k < r.pts.length; k++) { const a = r.pts[k - 1], b = r.pts[k], L = Math.hypot(b[0] - a[0], b[1] - a[1]); next -= L; if (next > 0 || !L) continue;
+        const dx = (b[0] - a[0]) / L, dz = (b[1] - a[1]) / L, o = sg * (r.w / 2 + 1.6 + rnd() * .6), x = b[0] - dz * o, z = b[1] + dx * o;
+        if (!free(x, z, 3) || st.some(t => Math.hypot(t[0] - x, t[1] - z) < 18) || !clear(x, z, dx, dz)) continue; next = 28 + rnd() * 16; st.push([x, z, .85, 1]); } }
+      trees.push(...st.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1])).slice(0, PHONE ? 80 : 160)); }
     // 나무 모양: 줄기 + 울퉁불퉁한 잎 덩어리 두세 개
     const blob = (g, cx, cy, cz, rad) => { const S = 6, Rg = 4, base = g.P.length / 3; for (let a = 0; a <= Rg; a++) for (let b = 0; b <= S; b++) { const th = a / Rg * Math.PI, ph = b / S * Math.PI * 2, n = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)], k = rad * (.82 + rnd() * .3) * (b === S ? 1 : 1);
         vtx(g, [cx + n[0] * k, cy + n[1] * k * .85, cz + n[2] * k], n, [ph * rad, th * rad]); }
