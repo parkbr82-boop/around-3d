@@ -6,5 +6,5 @@
 - 날씨·바다: Open-Meteo
 - 국내 건물(층수): 브이월드 2D 데이터 API (LT_C_SPBD), 개발키는 이 주소에서만 동작
 - 지형: Mapzen / AWS Terrain Tiles
-- 재질 사진: Poly Haven (CC0)
+- 재질 사진·나무·덤불·바위 모형: Poly Haven (CC0) — jacaranda_tree, tree_small_02, shrub_02, shrub_04, rock_07, fern_02 (줄여서 씀)
 - 위치는 페이지 안에서만 쓰고 저장하지 않는다. 지도 서버에는 약 100m 단위로 반올림한 좌표만 보낸다.
