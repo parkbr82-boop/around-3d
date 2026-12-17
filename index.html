@@ -1640,6 +1640,10 @@ const FACE = `vec3 faceDir(int f, vec2 u) { float s = u.x * 2. - 1., t = u.y * 2
   if (f == 3) return normalize(vec3(s, -1., -t)); if (f == 4) return normalize(vec3(s, -t, 1.)); return normalize(vec3(-s, -t, -1.)); }`;
 const FS_ENV = HEAD + G_ATMO + FACE + `in vec2 uv; out vec4 o; uniform int uFace; uniform vec4 uSun, uAdd; uniform float uBright;
 void main() { vec3 d = faceDir(uFace, uv); o = vec4(atmosphere(d, uSun.xyz, uSun.w) * uBright + uAdd.rgb * (.4 + .6 * max(d.y, 0.)), 1.); } // uAdd: 밤하늘 달빛`;
+// 하늘 사진(HDRI, 360° 등장방형)에서 큐브 한 면 채우기
+const EQUI = `vec2 equiUV(vec3 d, float rot) { return vec2(fract(atan(d.z, d.x) / 6.2831853 + .5 - rot / 6.2831853), acos(clamp(d.y, -1., 1.)) / 3.14159265); }`;
+const FS_ENV_HDRI = HEAD + FACE + EQUI + `in vec2 uv; out vec4 o; uniform int uFace; uniform sampler2D tHdr; uniform vec4 uH; // 세기, 돌림, 밉
+void main() { vec3 d = faceDir(uFace, uv); o = vec4(textureLod(tHdr, equiUV(d, uH.y), uH.z).rgb * uH.x, 1.); }`;
 // 하늘빛(확산): 방향마다 반구를 코사인 무게로 모은다
 const FS_IRR = HEAD + FACE + `in vec2 uv; out vec4 o; uniform int uFace; uniform samplerCube tEnv;
 void main() { vec3 N = faceDir(uFace, uv); vec3 s = vec3(0.); float w = 0.;
@@ -1747,8 +1751,9 @@ void main() { vec4 p = vec4(aP, 1.);
 const FS_DEPTH = (mask) => HEAD + `in vec2 vUV; out vec4 o; uniform sampler2D tBase; uniform vec4 uBase, uEmi;
 void main() { ${mask ? 'if (uBase.a * texture(tBase, vUV).a < uEmi.w) discard;' : ''} o = vec4(1.); }`;
 
-const FS_SKY = HEAD + COMMON + `in vec2 uv; out vec4 o; uniform mat4 uInvVP;
+const FS_SKY = HEAD + COMMON + EQUI + `in vec2 uv; out vec4 o; uniform mat4 uInvVP; uniform sampler2D tHdr; uniform vec4 uH;
 void main() { vec4 c = uInvVP * vec4(uv * 2. - 1., 1., 1.); vec3 d = normalize(c.xyz / c.w - uEye.xyz);
+  if (uH.x > 0.) { o = vec4(textureLod(tHdr, equiUV(d, uH.y), 0.).rgb * uH.x, 1.); return; } // 하늘 사진
   vec3 col = textureLod(tEnv, d, 0.).rgb; float cs = dot(d, uSunDir.xyz);
   if (uWeather.y < .5) col += uSunCol.rgb * smoothstep(.99996, .99999, cs) * 3000. * smoothstep(-.01, .02, d.y);
   else { float m = smoothstep(.99985, .9999, cs); col += vec3(.9, .95, 1.) * m * .6; } // 달
@@ -1782,7 +1787,12 @@ void main() { vec3 V0 = uEye.xyz - vWP; float dist = length(V0); vec3 V = V0 / d
 // 자동 노출: 줄인 화면의 밝기(로그)를 적고 밉맵으로 평균 낸다
 const FS_LUM = HEAD + `in vec2 uv; out vec4 o; uniform sampler2D tIn;
 void main() { vec3 c = texture(tIn, uv).rgb; float l = dot(c, vec3(.2126, .7152, .0722)); vec2 q = uv - .5; float w = exp(-dot(q, q) * 4.); o = vec4(log2(max(l, 1e-4)) * w, w, 0., 1.); }`;
-const FS_FINAL = HEAD + `in vec2 uv; out vec4 o; uniform sampler2D tIn, tLum; uniform vec4 uX; // 노출, 자동(1+하한 또는 0), 기준 밝기, 정도
+const FS_FINAL = HEAD + `in vec2 uv; out vec4 o; uniform sampler2D tIn, tLum; uniform vec4 uX, uT, uG, uL; // 노출, 자동(1+하한 또는 0), 기준 밝기, 정도 / 톤 / 색온도·색조·채도·대비 / 어두운 곳 색·가장자리
+vec3 neutral(vec3 c0) { float x = min(c0.r, min(c0.g, c0.b)); float off = x < .08 ? x - 6.25 * x * x : .04; vec3 c = c0 - off;
+  float pk = max(c.r, max(c.g, c.b)); if (pk < .76) return c; float np = 1. - .24 * .24 / (pk + .24 - .76); c *= np / pk; float g = 1. - 1. / (.15 * (pk - np) + 1.); return mix(c, vec3(np), g); }
+vec3 aces(vec3 c0) { mat3 i = mat3(vec3(.59719, .07600, .02840), vec3(.35458, .90834, .13383), vec3(.04823, .01566, .83777));
+  mat3 m = mat3(vec3(1.60475, -.10208, -.00327), vec3(-.53108, 1.10813, -.07276), vec3(-.07367, -.00605, 1.07602));
+  vec3 v = i * c0; vec3 a = v * (v + .0245786) - .000090537; vec3 b = v * (.983729 * v + .4329510) + .238081; return clamp(m * (a / b), 0., 1.); }
 vec3 agx(vec3 c0) {
   mat3 m = mat3(vec3(.842479062253094, .0423282422610123, .0423756549057051), vec3(.0784335999999992, .878468636469772, .0784336), vec3(.0792237451477643, .0791661274605434, .879142973793104));
   vec3 c = m * max(c0, vec3(1e-10)); c = clamp(log2(c), vec3(-12.47393), vec3(4.026069)); c = (c + 12.47393) / 16.49999;
@@ -1793,7 +1803,10 @@ vec3 agx(vec3 c0) {
 vec3 srgb(vec3 c) { return mix(1.055 * pow(c, vec3(1. / 2.4)) - .055, c * 12.92, vec3(lessThanEqual(c, vec3(.0031308)))); }
 void main() { vec3 c = texture(tIn, uv).rgb; float e = uX.x;
   if (uX.y > .5) { vec2 s = textureLod(tLum, vec2(.5), 10.).rg; float avg = exp2(s.x / max(s.y, 1e-4)); e *= pow(uX.z / clamp(avg, uX.y - 1., 1e3), uX.w); }
-  c = agx(c * e); float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) - .5;
+  vec3 wb = vec3(1. + uG.x * .12, 1. - uG.y * .08, 1. - uG.x * .12); c *= e * wb / dot(wb, vec3(.2126, .7152, .0722));
+  if (uT.x > 1.5) c = aces(c * .8); else if (uT.x > .5) c = neutral(c * .85); else c = agx(c);
+  float l = dot(c, vec3(.2126, .7152, .0722)); c = max(mix(vec3(l), c, uG.z), 0.); c = .18 * pow(c / .18, vec3(uG.w)); c += uL.rgb * (1. - clamp(c, 0., 1.));
+  vec2 vq = (uv - .5) * vec2(1., .8); c *= mix(1., smoothstep(.75, .1, length(vq)), uL.w); float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))) - .5;
   o = vec4(srgb(clamp(c, 0., 1.)) + n / 255., 1.); }`;
 
 class GLRenderer {
@@ -1814,7 +1827,7 @@ class GLRenderer {
     this.hdrFmt = this.hdrOK ? gl.RGBA16F : gl.RGBA8;
     this.progs = new Map(); this.vao = gl.createVertexArray();
     const px = (rgba, srgb) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(rgba)); return t; };
-    this.white = px([255, 255, 255, 255], true); this.whiteL = px([255, 255, 255, 255]); this.flat = px([128, 128, 255, 255]);
+    this.white = px([255, 255, 255, 255], true); this.black2 = px([0, 0, 0, 255]); this.whiteL = px([255, 255, 255, 255]); this.flat = px([128, 128, 255, 255]);
     // 하늘 지도: 64 칸 정육면체(밉맵으로 거칠기별 흐림) + 확산 8 칸
     const cube = (size, mips) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_CUBE_MAP, t); gl.texStorage2D(gl.TEXTURE_CUBE_MAP, mips, this.hdrFmt, size, size);
       gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, mips > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR); return t; };
@@ -1920,12 +1933,21 @@ class GLRenderer {
   }
   quad(P, vals, fbo, w, h) { const gl = this.gl; gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, w, h); this.use(P, vals); gl.bindVertexArray(this.vao); gl.drawArrays(gl.TRIANGLES, 0, 3); }
 
+  uploadHdri(hd) { // 하늘 사진 → 반정밀 2D 텍스처(밉 포함)
+    if (hd === this.hdrSrc) return; this.hdrSrc = hd; const gl = this.gl; if (this.skyHdr) gl.deleteTexture(this.skyHdr); this.skyHdr = null; this.hdrOn = !!hd; this.hdrVer = (this.hdrVer || 0) + 1; if (!hd) return;
+    const max = gl.getParameter(gl.MAX_TEXTURE_SIZE), mips = hd.mips.filter(m => m.w <= max), t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    mips.forEach((m, i) => gl.texImage2D(gl.TEXTURE_2D, i, gl.RGBA16F, m.w, m.h, 0, gl.RGBA, gl.HALF_FLOAT, m.data));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, mips.length - 1); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); this.skyHdr = t; this.hdrW = mips[0].w;
+  }
   updateEnv(scene, sun, add = [0, 0, 0]) {
-    const key = sun.map(v => v.toFixed(4)).join() + scene.sky.turbidity + scene.sky.intensity * scene.sun.intensity + add.join(); if (key === this.envKey) return; this.envKey = key;
+    const HD = this.hdrOn ? scene.sky : null;
+    const key = sun.map(v => v.toFixed(4)).join() + scene.sky.turbidity + scene.sky.intensity * scene.sun.intensity + add.join() + (HD ? `|hdri${this.hdrVer},${HD.hdriIntensity ?? 1},${HD.hdriRotation ?? 0}` : ''); if (key === this.envKey) return; this.envKey = key;
     const gl = this.gl; gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
-    const P = this.prog('env', VQ, FS_ENV), I = this.prog('irr', VQ, FS_IRR);
+    const P = HD ? this.prog('envHdri', VQ, FS_ENV_HDRI) : this.prog('env', VQ, FS_ENV), I = this.prog('irr', VQ, FS_IRR);
+    const hv = HD ? [HD.hdriIntensity ?? 1, HD.hdriRotation ?? 0, Math.max(0, Math.log2(this.hdrW / (4 * 64))), 0] : null;
     for (let f = 0; f < 6; f++) { gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, this.env, 0);
-      this.quad(P, { uFace: f, uSun: [...sun, scene.sky.turbidity], uBright: scene.sky.intensity * scene.sun.intensity, uAdd: [...add, 0] }, this.fbo, 64, 64); }
+      this.quad(P, HD ? { uFace: f, tHdr: this.skyHdr, uH: hv } : { uFace: f, uSun: [...sun, scene.sky.turbidity], uBright: scene.sky.intensity * scene.sun.intensity, uAdd: [...add, 0] }, this.fbo, 64, 64); }
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.env); gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
     for (let f = 0; f < 6; f++) { gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, this.irr, 0);
       this.quad(I, { uFace: f, tEnv: this.env }, this.fbo, 8, 8); }
@@ -1934,6 +1956,7 @@ class GLRenderer {
   render(scene, camera, dt = 0) {
     this.resize(); const gl = this.gl, w = this.w, h = this.h; this.frame++; this.time += dt;
     scene.updateWorld();
+    this.uploadHdri(scene.sky.hdri);
     const items = [], lights = [];
     scene.traverse(n => { if (!n.visible) return false; if (n.mesh) for (const pr of n.mesh.primitives) items.push({ node: n, prim: pr }); if (n.light) lights.push(n); });
     // 카메라 (WebGL 은 깊이 -1~1, 먼 거리 20km)
@@ -1980,7 +2003,7 @@ class GLRenderer {
       this.use(P, { ...frameVals, ...this.matVals(m), uModel: x.n.world, uNormal: m4.normal(x.n.world), uJoints: x.n._gl }); drawGeo(x); this.stats.tris += (x.geo.index ? x.geo.index.length : x.geo.count) / 3; } };
     drawList(opaque, false);
     gl.disable(gl.CULL_FACE); gl.depthMask(false);
-    { const P = this.prog('sky', VQ.replace('gl_Position = vec4(p * 2. - 1., 0., 1.)', 'gl_Position = vec4(p * 2. - 1., 1., 1.)'), FS_SKY); this.use(P, { ...common, uInvVP: m4.inv(vp) }); gl.bindVertexArray(this.vao); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+    { const P = this.prog('sky', VQ.replace('gl_Position = vec4(p * 2. - 1., 0., 1.)', 'gl_Position = vec4(p * 2. - 1., 1., 1.)'), FS_SKY); this.use(P, { ...common, uInvVP: m4.inv(vp), tHdr: this.skyHdr || this.black2, uH: this.hdrOn ? [scene.sky.hdriIntensity ?? 1, scene.sky.hdriRotation ?? 0, 0, 0] : [0, 0, 0, 0] }); gl.bindVertexArray(this.vao); gl.drawArrays(gl.TRIANGLES, 0, 3); }
     gl.depthMask(true);
     if (scene.water) { const W = scene.water, wv = waterWaves(W), P = this.prog('water', VS_WATER, FS_WATER), U = new Float32Array(48); U.set(wv.flat().slice(0, 48));
       this.use(P, { ...common, uVP: vp, uW: U, uWP: [wv.length, this.time, W.level ?? 0, W.foam ?? .6], uGrid: [Math.round(eye[0] / 4) * 4, Math.round(eye[2] / 4) * 4, 0, 0], uDeep: [...(W.deep || [.008, .07, .085]), 0] });
@@ -1991,7 +2014,8 @@ class GLRenderer {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.msFBO); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.hdrFBO); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     const ae = scene.autoExposure;
     if (ae.on) { this.quad(this.prog('lum', VQ, FS_LUM), { tIn: this.hdrTex }, this.lumFBO, 64, 64); gl.bindTexture(gl.TEXTURE_2D, this.lumTex); gl.generateMipmap(gl.TEXTURE_2D); }
-    this.quad(this.prog('final', VQ, FS_FINAL), { tIn: this.hdrTex, tLum: this.lumTex, uX: [scene.exposure, ae.on ? 1 + (ae.min ?? .04) : 0, ae.key, ae.amount] }, null, w, h);
+    const G = scene.grade || {};
+    this.quad(this.prog('final', VQ, FS_FINAL), { tIn: this.hdrTex, tLum: this.lumTex, uX: [scene.exposure, ae.on ? 1 + (ae.min ?? .04) : 0, ae.key, ae.amount], uT: [{ agx: 0, neutral: 1, aces: 2 }[scene.tonemap] ?? 0, 0, 0, 0], uG: [G.temperature ?? 0, G.tint ?? 0, G.saturation ?? 1, G.contrast ?? 1], uL: [...(G.lift || [0, 0, 0]), G.vignette ?? .22] }, null, w, h);
     gl.bindVertexArray(null);
   }
 }
@@ -2627,6 +2651,10 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   const PHONE = /Android|iPhone|iPad/i.test(navigator.userAgent), R = PHONE ? 330 : 380, R2 = PHONE ? 520 : 620, CELL = PHONE ? 5 : 4, CH = 260; // 건물 반경, 물 반경, 땅 격자(m), 덩어리 크기(m)
 
   // ---------- 화면 ----------
+  // 앱처럼 설치(홈 화면에 추가): 일반 https 주소에서만
+  if (location.protocol === 'https:' && !/claude\.(ai|site)|claudeusercontent/.test(location.host)) {
+    document.head.insertAdjacentHTML('beforeend', '<link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#0b1220"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">');
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('서비스워커 실패', e)); }
   document.head.insertAdjacentHTML('beforeend', `<style>
   #start{position:fixed;inset:0;display:grid;place-items:center;padding:20px;background:radial-gradient(circle at 50% 30%,#1d3350,#0b1220 70%);z-index:5}
   #start .box{width:min(420px,100%);display:grid;gap:12px}
