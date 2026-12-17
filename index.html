@@ -738,7 +738,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) wp: vec3f, @location(1
   ${o.skin ? 'let s = joints[v.j.x] * v.w.x + joints[v.j.y] * v.w.y + joints[v.j.z] * v.w.z + joints[v.j.w] * v.w.w; m = m * s; nm = nm * mat3x3f(s[0].xyz, s[1].xyz, s[2].xyz);' : ''}
   var wp = m * vec4f(v.p, 1.);
   if (M.uv.w > 0.) { // 바람: 뿌리(물체 원점 높이)는 그대로, 위로 갈수록 크게 흔들린다. 자리마다 박자가 다르다
-    let lw = wp.xyz - m[3].xyz; let h = max(lw.y, 0.); let ph = dot(m[3].xz, vec2f(.37, .23)) + lw.x * 1.3 + lw.z * .9; // 물체 기준 높이(m): 압축(정수 좌표) 모형도 같게 let t = F.eye.w; let st = 1. + F.weather2.z * 1.5;
+    let lw = wp.xyz - m[3].xyz; let h = max(lw.y, 0.); let ph = dot(m[3].xz, vec2f(.37, .23)) + lw.x * 1.3 + lw.z * .9; let t = F.eye.w; let st = 1. + F.weather2.z * 1.5;
     let sway = (sin(t * 1.6 + ph) * .55 + sin(t * 3.3 + ph * 1.7) * .25 + .35 + sin(t * .4 + ph * .2) * .3) * st;
     wp = vec4f(wp.xyz + vec3f(.9, 0., .45) * (M.uv.w * h * h * sway), wp.w); }
   var o: VOut; o.wp = wp.xyz; o.n = nm * v.n; o.t = vec4f(mat3x3f(m[0].xyz, m[1].xyz, m[2].xyz) * v.t.xyz, v.t.w); o.uv = v.uv * M.uv.xy; o.c = v.c;
