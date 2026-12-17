@@ -2651,10 +2651,8 @@ return { v3, m4, quat, clamp, mix, FRAME_T, FRAME, ATMO, CLOUD, NOISE, FULLSCREE
   const PHONE = /Android|iPhone|iPad/i.test(navigator.userAgent), R = PHONE ? 330 : 380, R2 = PHONE ? 520 : 620, CELL = PHONE ? 5 : 4, CH = 260; // 건물 반경, 물 반경, 땅 격자(m), 덩어리 크기(m)
 
   // ---------- 화면 ----------
-  // 앱처럼 설치(홈 화면에 추가): 일반 https 주소에서만
-  if (location.protocol === 'https:' && !/claude\.(ai|site)|claudeusercontent/.test(location.host)) {
-    document.head.insertAdjacentHTML('beforeend', '<link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#0b1220"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes">');
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('서비스워커 실패', e)); }
+  // 홈 화면 앱(PWA)은 엔진 업데이트 뒤에 다시 넣음(방법: 메모 mymap.md, 파일 사본 mymap/pwa/). 예전에 깔린 서비스워커는 지움
+  if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
   document.head.insertAdjacentHTML('beforeend', `<style>
   #start{position:fixed;inset:0;display:grid;place-items:center;padding:20px;background:radial-gradient(circle at 50% 30%,#1d3350,#0b1220 70%);z-index:5}
   #start .box{width:min(420px,100%);display:grid;gap:12px}
